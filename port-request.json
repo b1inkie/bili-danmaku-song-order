@@ -1,0 +1,9 @@
+{
+  "projectId": "bili-danmaku-song-order",
+  "root": "D:\\ai\\bili-danmaku-song-order",
+  "services": [
+    {"id": "gui", "ports": [{"name": "http"}]},
+    {"id": "preview", "ports": [{"name": "http"}]}
+  ],
+  "ttlSeconds": 3600
+}

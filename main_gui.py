@@ -27,6 +27,12 @@ from core.capture_window import CaptureWindow, PlaylistFeed
 # ---------------- Win32 圆角窗口区域 ----------------
 
 ROUND_RADIUS = 14  # 圆角半径（物理像素）
+_window_icons = []  # CLR资源在消息循环结束后统一释放，不从异步closed线程回调CLR。
+
+
+def release_window_icons():
+    while _window_icons:
+        _window_icons.pop().Dispose()
 
 
 def _get_window_size(hwnd: int):
@@ -37,6 +43,34 @@ def _get_window_size(hwnd: int):
     rect = wt.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
     return rect.right - rect.left, rect.bottom - rect.top
+
+
+def apply_window_icon(window):
+    """源码与打包窗口共用PNG图标；在调用者的WinForms UI线程执行。"""
+    if getattr(window, '_songdesk_icon', None) is not None:
+        return
+    source = os.path.join(get_web_dir(), 'assets', 'app-icon.png')
+    if not os.path.isfile(source):
+        return
+    from PIL import Image
+    from System import Array, Byte
+    from System.IO import MemoryStream
+    from System.Drawing import Icon
+    output = io.BytesIO()
+    with Image.open(source) as image:
+        image.convert('RGBA').save(output, format='ICO', sizes=[(16,16),(32,32),(48,48),(256,256)])
+    stream = MemoryStream(Array[Byte](output.getvalue()))
+    try:
+        original = Icon(stream)
+        try:
+            icon = original.Clone()
+        finally:
+            original.Dispose()
+    finally:
+        stream.Dispose()
+    window.native.Icon = icon
+    window._songdesk_icon = icon
+    _window_icons.append(icon)
 
 
 def apply_round_region(window, maximized: bool = False, radius: int = ROUND_RADIUS) -> bool:
@@ -50,6 +84,7 @@ def apply_round_region(window, maximized: bool = False, radius: int = ROUND_RADI
         w, h = _get_window_size(hwnd)
 
         def _apply():
+            apply_window_icon(window)
             if maximized:
                 form.Region = None
             else:
@@ -118,14 +153,14 @@ class Api:
 
     MIN_W, MIN_H = 920, 600
 
-    def __init__(self, engine: Engine):
+    def __init__(self, engine: Engine, theme_root=None):
         self._engine = engine
         self._window = None  # create_window 之后注入
         self._playlist_feed = PlaylistFeed(lambda: self._player_call(self._engine.player.playlist()))
         self._capture = CaptureWindow(self._playlist_feed, lambda: self._window)
         from core.theme_manager import ThemeManager
         from core.theme_workshop import ThemeWorkshop
-        self._themes = ThemeManager()
+        self._themes = ThemeManager(root=theme_root, install_presets=True if theme_root else None)
         self._workshop = ThemeWorkshop(self._themes)
         self._capture.theme_manager = self._themes
         from core.updater import Updater
@@ -177,7 +212,8 @@ class Api:
     def get_state(self) -> dict:
         eng = self._engine
         return {
-            "roomid": eng.settings.get_roomid(),
+            "roomid": eng.roomid,
+            "room_status": eng.room_status,
             "account": eng.account,           # None 或 {uname, uid}
             "listening": eng.listening,
             "hasCookie": eng.settings.has_cookie(),
@@ -204,8 +240,8 @@ class Api:
 
     # ---------- 监听 ----------
 
-    def start_listen(self, roomid: str):
-        self._engine.set_roomid_and_listen(roomid)
+    def start_listen(self):
+        self._engine.start_listen()
 
     def stop_listen(self):
         self._engine.stop_listen()
@@ -269,6 +305,12 @@ class Api:
 
     def reset_capture_position(self):
         return self._capture.reset_position()
+
+    def get_obs_source(self):
+        return self._capture.obs_source_info()
+
+    def copy_obs_source(self):
+        return self._capture.copy_obs_source()
 
     def set_capture_theme(self, theme):
         return self._capture.set_theme(theme)
@@ -364,8 +406,8 @@ class Api:
         return True
 
     def open_room_page(self):
-        """在浏览器打开直播间页面（方便主播核对房间号）"""
-        roomid = self._engine.settings.get_roomid()
+        """仅打开本次登录账号已解析的直播间，不采用旧配置。"""
+        roomid = self._engine.roomid
         if roomid:
             import webbrowser
             webbrowser.open(f"https://live.bilibili.com/{roomid}")
@@ -373,7 +415,7 @@ class Api:
         return False
 
 
-def main():
+def main(engine=None, api=None, storage_path=None):
     from core.app_instance import acquire
     if not acquire():
         return
@@ -383,11 +425,20 @@ def main():
         from core.release_smoke import run
         run()
         return
-    engine = Engine()
-    api = Api(engine)
+    engine = engine or Engine()
+    api = api or Api(engine)
     engine.start()
+    # 普通启动/EXE复用上次浏览器源地址；托管实例复用已分配的资源端口。
+    from pathlib import Path
+    from core.app_dir import get_app_dir
+    if (Path(get_app_dir()) / 'obs-source.json').exists():
+        try:
+            api._capture.obs_source_info()
+        except Exception as exc:
+            engine.bus.emit('log', text=f'[错误] OBS 歌单服务启动失败：{exc}')
 
-    index_path = os.path.join(get_web_dir(), "index.html")
+    from core.app_dir import get_web_url
+    index_path = get_web_url('index.html')
     window = webview.create_window(
         "B站点歌台",
         url=index_path,
@@ -424,7 +475,10 @@ def main():
     window.events.shown += lambda: sync_window_shape()
     window.events.resized += lambda width, height: sync_window_shape()
 
-    webview.start()
+    try:
+        webview.start(storage_path=storage_path)
+    finally:
+        release_window_icons()
 
 
 if __name__ == "__main__":

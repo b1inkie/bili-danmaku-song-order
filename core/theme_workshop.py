@@ -177,13 +177,13 @@ class ThemeWorkshop:
         self.stopping = False
 
     def open(self):
-        from core.app_dir import get_web_dir
+        from core.app_dir import get_web_url
         with self.lock:
             if self.stopping:
                 return False
             if self.window is None:
                 api = WorkshopApi(self.manager)
-                window = webview.create_window("主题工坊 · 玫瑰夜曲模板", str(Path(get_web_dir()) / "workshop.html"),
+                window = webview.create_window("主题工坊 · 玫瑰夜曲模板", get_web_url('workshop.html'),
                                                js_api=api, width=1280, height=850, min_size=(980, 680),
                                                background_color="#151219", frameless=True,
                                                easy_drag=False, shadow=False)

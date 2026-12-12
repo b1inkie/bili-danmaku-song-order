@@ -7,6 +7,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from _bootstrap import setup
 ROOT,OUTPUT=setup()
 import base64
+import argparse
 import json
 import os
 import shutil
@@ -18,7 +19,12 @@ from tools.make_release import package_release
 
 WORK=OUTPUT/'update-real-install'
 from core.version import APP_NAME, EXE_NAME, VERSION
-A=OUTPUT/'update-fixture/dist'/EXE_NAME
+parser=argparse.ArgumentParser()
+parser.add_argument('--previous-exe',type=Path,default=OUTPUT/'update-fixture/dist'/EXE_NAME)
+parser.add_argument('--previous-version',default='0.0.9')
+args=parser.parse_args()
+A=args.previous_exe
+PREVIOUS=args.previous_version
 B=ROOT/'package-exe/dist'/EXE_NAME
 assert A.is_file() and B.is_file(),'build both versions first'
 WORK.mkdir(parents=True,exist_ok=True)
@@ -67,6 +73,7 @@ def assert_data(folder):
     assert (folder/'config.json').read_bytes()==b'{"test-only":"unchanged"}'
     assert (folder/'song_blacklist.txt').read_bytes()==b'test-blacklist'
     assert (folder/'user-theme-sentinel.txt').read_bytes()==b'unchanged'
+    assert (folder/'obs-source.json').read_bytes()==b'{"token":"test-link-unchanged","port":54321}'
 
 def seed(folder):
     folder.mkdir(parents=True,exist_ok=True)
@@ -74,6 +81,7 @@ def seed(folder):
     (folder/'config.json').write_bytes(b'{"test-only":"unchanged"}')
     (folder/'song_blacklist.txt').write_bytes(b'test-blacklist')
     (folder/'user-theme-sentinel.txt').write_bytes(b'unchanged')
+    (folder/'obs-source.json').write_bytes(b'{"token":"test-link-unchanged","port":54321}')
 
 def transaction(folder,package,manifest,sig):
     from core.update_protocol import unpack_package
@@ -90,12 +98,12 @@ if __name__=='__main__':
     package=package_release(B,output,'Isolated update verification, not a published release')
     manifest=json.loads((output/'latest.json').read_text('utf-8'));signature=(output/'latest.json.sig').read_bytes()
     tx=transaction(folder,package,manifest,signature)
-    result,tx=run_driver(folder,'upgrade','0.0.9',tx)
+    result,tx=run_driver(folder,'upgrade',PREVIOUS,tx)
     assert result['phase']=='complete',result
     assert digest(folder/FILES[0])==digest(B)
     assert digest(folder/'backup'/FILES[0])==digest(A)
     assert_data(folder)
-    print(f'PASS: real EXE 0.0.9 -> {VERSION}; packaged GUI+bridge health; backup+user data preserved',flush=True)
+    print(f'PASS: real EXE {PREVIOUS} -> {VERSION}; packaged GUI+bridge health; backup+user data+OBS link preserved',flush=True)
     time.sleep(4) # smoke-only GUI finishes; do not interfere with an active executable
     result,_=run_driver(folder,'rollback',VERSION)
     assert result['phase']=='complete',result
@@ -103,7 +111,7 @@ if __name__=='__main__':
     assert digest(folder/'backup'/FILES[0])==digest(B)
     assert_data(folder)
     assert len(list(folder.rglob('*.exe')))==2
-    print(f'PASS: real EXE {VERSION} -> 0.0.9; exactly current+previous EXE; user data unchanged',flush=True)
+    print(f'PASS: real EXE {VERSION} -> {PREVIOUS}; exactly current+previous EXE; user data+OBS link unchanged',flush=True)
     # Failure case uses a tiny, valid MZ target which cannot start: helper must restore old files.
     time.sleep(4)
     failing=WORK/('failed-'+uuid.uuid4().hex[:8]);seed(failing)
@@ -118,7 +126,7 @@ if __name__=='__main__':
     altered=dict(manifest,files={name:digest(tx/'staged'/name) for name in FILES},exeSha256=digest(bad),size=bad_package.stat().st_size,sha256=digest(bad_package))
     raw=(json.dumps(altered,ensure_ascii=False,indent=2)+'\n').encode()
     (tx/'latest.json').write_bytes(raw);(tx/'latest.json.sig').write_bytes(base64.b64encode(signing_key().sign(raw)))
-    result,_=run_driver(failing,'upgrade','0.0.9',tx)
+    result,_=run_driver(failing,'upgrade',PREVIOUS,tx)
     assert result['phase'] in ('failed','restored'),result
     assert digest(failing/FILES[0])==digest(A);assert_data(failing)
     print('PASS: real helper failed process startup -> original EXE restored, user files preserved',flush=True)
@@ -127,7 +135,7 @@ if __name__=='__main__':
     token=uuid.uuid4().hex;tx=recovery/'.update'/token;old=tx/'previous-current';old.mkdir(parents=True)
     original={name:digest(recovery/name) for name in FILES}
     for name in FILES:shutil.move(recovery/name,old/name);shutil.copyfile(B if name==FILES[0] else ROOT/name,recovery/name)
-    plan=dict(root=str(recovery),token=token,pid=0,version=VERSION,currentVersion='0.0.9',originalFiles=list(FILES),originalHashes=original,testMode=True)
+    plan=dict(root=str(recovery),token=token,pid=0,version=VERSION,currentVersion=PREVIOUS,originalFiles=list(FILES),originalHashes=original,testMode=True)
     (tx/'plan.json').write_text(json.dumps(plan),encoding='utf-8')
     (tx/'state.json').write_text(json.dumps({'phase':'needs-attention','message':'test interrupted','token':token}),encoding='utf-8')
     (recovery/'.update/pending.json').write_text(json.dumps({'token':token}),encoding='utf-8')

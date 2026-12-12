@@ -27,12 +27,16 @@ class Engine:
         self.player.queue_policy = self.settings.get_queue_policy
 
         self.account: Optional[dict] = None   # {'uname','uid'}
+        self.roomid = ""  # 仅来自本次登录账号，不采用旧配置里的房间号。
+        self.room_status = "请先登录 B 站账号，自动连接自己的直播间"
         self.listening = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._session: Optional[aiohttp.ClientSession] = None
         self._dm: Optional[DanmakuService] = None
         self._stop: Optional[asyncio.Event] = None
+        self._login_task: Optional[asyncio.Task] = None
+        self._switch_lock = asyncio.Lock()
 
         # 账号确认（GUI 回答）
         self._confirm_evt = threading.Event()
@@ -68,9 +72,12 @@ class Engine:
         self._session = aiohttp.ClientSession()
         consumer = asyncio.create_task(self._queue_consumer())
         try:
-            await self._auto_login()
+            self._login_task = asyncio.create_task(self._login_with_errors())
             await self._stop.wait()
         finally:
+            if self._login_task is not None:
+                self._login_task.cancel()
+                await asyncio.gather(self._login_task, return_exceptions=True)
             consumer.cancel()
             await asyncio.gather(consumer, return_exceptions=True)
             if self.settings.get_queue_policy()["enabled"]:
@@ -125,33 +132,77 @@ class Engine:
     def _log(self, text: str):
         self.bus.emit("log", text=text)
 
+    async def _login_with_errors(self):
+        try:
+            await self._auto_login()
+        except Exception as exc:
+            self.room_status = "直播间连接失败，点击重试连接" if self.account else "登录失败，请在设置中重新登录"
+            self._log(f"[错误] 登录或直播间连接失败：{exc}")
+            self.bus.emit("room", roomid=self.roomid, message=self.room_status)
+            if not self.account:
+                self.bus.emit("login", phase="guest")
+
     async def _auto_login(self):
-        """加载cookie→验证→确认/扫码，成功后按需自动开始监听"""
+        """加载登录账号，并且只连接该账号自己的直播间。"""
+        self.account = None
+        self.roomid = ""
+        self.room_status = "登录后自动获取自己的直播间"
         self.bus.emit("login", phase="checking")
-        login_roomid = await bili_login.ensure_login(
+        await bili_login.ensure_login(
             self._session,
             confirm_cb=self._cb_confirm,
             qr_show=lambda url: self.bus.emit("qr", action="show", url=url),
             qr_close=lambda: self.bus.emit("qr", action="hide"),
             log=self._log,
         )
-        info = await bili_login.get_user_info(self._session)
-        if info:
-            self.account = info
-            self.bus.emit("login", phase="ok", uname=info["uname"], uid=info["uid"])
-        else:
-            self.account = None
+        self.account = await bili_login.get_user_info(self._session)
+        if not self.account:
+            self.room_status = "未登录，无法自动连接直播间；请在设置中重新登录"
             self.bus.emit("login", phase="guest")
+            return
+        self.bus.emit("login", phase="ok", **self.account)
+        await self._connect_account_room()
 
-        roomid = self.settings.get_roomid()
-        if not roomid and login_roomid:
-            roomid = login_roomid
-            self.settings.set_roomid(roomid)
-            self._log(f"[配置] 使用登录账号的直播间号: {roomid}")
-        if roomid and roomid.isdigit():
-            await self._start_listen(int(roomid))
-        else:
-            self.bus.emit("need_roomid")
+    async def _connect_account_room(self):
+        account = self.account
+        if not account:
+            self._log("[错误] 请先在设置中登录 B 站账号")
+            return
+        self.roomid = ""
+        self.room_status = "正在获取当前账号的直播间…"
+        self.bus.emit("room", roomid="", message=self.room_status)
+        try:
+            roomid = await bili_login.get_user_live_room(self._session, account["uid"], strict=True)
+        except Exception as exc:
+            if self.account is account:
+                self.room_status = "获取直播间失败，点击恢复接单重试"
+                self.bus.emit("room", roomid="", message=self.room_status)
+                self._log(f"[错误] {self.room_status}：{exc}")
+            return
+        # 账号切换期间的旧查询结果不能连接回上一个账号。
+        if self.account is not account:
+            return
+        if not roomid:
+            self.room_status = "当前账号尚未开通直播间，请先在 B 站开通后重试"
+            self.bus.emit("room", roomid="", message=self.room_status)
+            self._log(f"[错误] {self.room_status}")
+            return
+        self.roomid = roomid
+        self.room_status = f"当前账号的直播间：{roomid}"
+        self.bus.emit("room", roomid=roomid, message=self.room_status)
+        await self._start_listen()
+
+    async def _resume_listen(self):
+        if self._login_task is not None and not self._login_task.done():
+            self._log("[错误] 正在登录或获取直播间，请稍候")
+            return
+        try:
+            if self.roomid and self.account:
+                await self._start_listen()
+            else:
+                await self._connect_account_room()
+        except Exception as exc:
+            self._log(f"[错误] 连接直播间失败：{exc}")
 
     async def _cb_confirm(self, uname: str, uid: int) -> bool:
         """等待账号选择但不阻塞事件循环，让网易云歌单仍可同步。"""
@@ -167,19 +218,33 @@ class Engine:
 
     # ==================== 监听 ====================
 
-    async def _start_listen(self, room_id: int):
-        if self._dm is not None:
-            await self._dm.stop()
+    async def _start_listen(self):
+        room_id = self.roomid
+        account = self.account
+        if not self.account or not room_id.isdigit() or int(room_id) <= 0:
+            raise ValueError("当前账号尚未获取到有效直播间")
+        await self._stop_listen()
+        if self.account is not account or self.roomid != room_id:
+            return
         self.bus.emit("conn", state="connecting", roomid=room_id)
-        self._dm = DanmakuService(self, self._session)
-        await self._dm.start(room_id)
+        service = DanmakuService(self, self._session)
+        self._dm = service
+        try:
+            await service.start(int(room_id))
+        except Exception:
+            await self._stop_listen()
+            raise
+        if self.account is not account or self.roomid != room_id or self._dm is not service:
+            await service.stop()
+            return
         self.listening = True
-        self._log(f"[信息] 监听房间号: {room_id}  https://live.bilibili.com/{room_id}")
+        self._log(f"[信息] 监听当前账号的直播间: {room_id}  https://live.bilibili.com/{room_id}")
         self.bus.emit("conn", state="open", roomid=room_id)
 
     async def _stop_listen(self):
-        if self._dm is not None:
-            await self._dm.stop()
+        service, self._dm = self._dm, None
+        if service is not None:
+            await service.stop()
         self.listening = False
         self.bus.emit("conn", state="closed")
 
@@ -252,13 +317,8 @@ class Engine:
         self._confirm_answer = bool(ok)
         self._confirm_evt.set()
 
-    def set_roomid_and_listen(self, roomid: str):
-        roomid = str(roomid or "").strip()
-        if not roomid.isdigit():
-            self.bus.emit("log", text="[错误] 房间号必须是数字")
-            return
-        self.settings.set_roomid(roomid)
-        self._schedule(self._start_listen(int(roomid)))
+    def start_listen(self):
+        self._schedule(self._resume_listen())
 
     def stop_listen(self):
         self._schedule(self._stop_listen())
@@ -273,22 +333,23 @@ class Engine:
         self._schedule(self._skip_next("手动切歌"))
 
     def switch_account(self):
-        """清除本地账号，重新扫码登录"""
-        def do():
-            self.confirm_use_account(False)  # 若有未决确认，先拒掉
-            self._schedule(self._switch_account_async())
-
-        do()
+        """清除本地账号，重新扫码登录；取消旧登录任务，避免账号/房间串用。"""
+        self._schedule(self._switch_account_async())
 
     async def _switch_account_async(self):
-        self.bus.emit("login", phase="switching")
-        if self._dm is not None:
-            await self._dm.stop()
-            self.listening = False
-            self.bus.emit("conn", state="closed")
-        bili_login.clear_saved_cookies(log=self._log)
-        try:
-            self._session.cookie_jar.clear()
-        except Exception:
-            pass
-        await self._auto_login()
+        async with self._switch_lock:
+            if self._login_task is not None and not self._login_task.done():
+                self._login_task.cancel()
+                await asyncio.gather(self._login_task, return_exceptions=True)
+            self.account = None
+            self.roomid = ""
+            self.room_status = "切换账号后自动连接新账号的直播间"
+            self.bus.emit("login", phase="switching")
+            self.bus.emit("room", roomid="", message=self.room_status)
+            await self._stop_listen()
+            bili_login.clear_saved_cookies(log=self._log)
+            try:
+                self._session.cookie_jar.clear()
+            except Exception:
+                pass
+            self._login_task = asyncio.create_task(self._login_with_errors())

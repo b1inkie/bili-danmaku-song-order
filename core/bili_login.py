@@ -73,23 +73,29 @@ async def get_user_info(session: aiohttp.ClientSession) -> Optional[dict]:
     return None
 
 
-async def get_user_live_room(session: aiohttp.ClientSession, uid: int) -> Optional[str]:
-    """通过UID获取用户的直播间号"""
+async def get_user_live_room(session: aiohttp.ClientSession, uid: int, *, strict=False) -> Optional[str]:
+    """通过 UID 获取直播间；GUI 区分未开通与查询失败，控制台保持原行为。"""
     try:
-        params = {"mid": uid}
         async with session.get(
             LIVE_ROOM_URL,
-            params=params,
+            params={"mid": uid},
             headers={"User-Agent": USER_AGENT},
+            timeout=aiohttp.ClientTimeout(total=12),
         ) as resp:
+            resp.raise_for_status()
             data = await resp.json()
-            if data["code"] == 0:
-                roomid = data["data"].get("roomid", 0)
-                if roomid:
-                    return str(roomid)
+        if data.get("code") != 0 or not isinstance(data.get("data"), dict):
+            raise RuntimeError("B 站直播间接口返回异常")
+        roomid = data["data"].get("roomid", 0)
+        if roomid in (None, 0, "0", ""):
+            return None
+        if isinstance(roomid, bool) or not str(roomid).isdigit() or int(roomid) <= 0:
+            raise RuntimeError("B 站返回了无效的直播间号")
+        return str(roomid)
     except Exception:
-        pass
-    return None
+        if strict:
+            raise
+        return None
 
 
 async def check_need_refresh(session: aiohttp.ClientSession) -> bool:

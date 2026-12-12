@@ -15,13 +15,14 @@ required={'web/index.html','web/app.js','web/update-preview.js','web/update-prev
           'web/workshop.html','web/capture.html','web/themes/ai-prompt.md','web/theme.schema.json',
           'web/themes/presets.json','docs/themes/README.md','docs/themes/FIELDS.md',
           'web/updater.js','core/update-helper.ps1','web/theme-library.js',
-          'web/theme-library.css','docs/themes/ONLINE.md'}
+          'web/theme-library.css','docs/themes/ONLINE.md', 'web/obs-link.js',
+          'web/obs-source.css','web/capture.css','web/capture.js','web/icons.js','web/assets/app-icon.png'}
 assert required<=names, required-names
 for theme in ('black-lotus-violet-resonance','strelizia-twilight-resonance'):
     assert 'web/themes/'+theme+'/theme.json' in names
     assert any(n.startswith('web/themes/'+theme+'/assets/') for n in names)
 for name in names:
-    assert Path(name).name not in ('config.json','song_blacklist.txt','.A歌曲黑名单.txt','cookies.json'),name
+    assert Path(name).name not in ('config.json','song_blacklist.txt','.A歌曲黑名单.txt','cookies.json','obs-source.json','obs-source.json.tmp'),name
     assert not name.startswith('web/themes/preset-haruka/'),name
     assert name not in ('web/assets/haruka.png','web/assets/haruka.webp'),name
 import json
@@ -33,7 +34,14 @@ assert template['character']['image']==''
 for filename in ('web/index.html','web/theme.schema.json','web/themes/rose-nocturne.json','web/haruka.css'):
     content=archive.extract(mapping[filename]).decode('utf-8')
     assert '渚花遥' not in content and "HARUKA'S MUSIC ROOM" not in content,filename
+index=archive.extract(mapping['web/index.html']).decode('utf-8')
+assert 'id="btn-obs-source"' in index and 'id="input-roomid"' not in index
+capture=archive.extract(mapping['web/capture.html']).decode('utf-8')
+assert 'opacity-toolbar' not in capture and 'id="fade-status"' in capture
+for button in ('btn-background-opacity','btn-text-opacity','btn-auto-fade','btn-fade-settings'):
+    assert f'id="{button}"' in capture,button
+assert 'min="1" max="30"' in capture
 pyz=archive.open_embedded_archive('PYZ.pyz')
-for module in ('core.player','core.netease_runtime','core.queue_runtime','core.theme_manager','core.theme_workshop','core.theme_catalog','core.capture_window','core.updater','core.update_protocol','core.version','cryptography','PIL.Image','jsonschema'):
+for module in ('core.player','core.netease_runtime','core.queue_runtime','core.theme_manager','core.theme_workshop','core.theme_catalog','core.capture_window','core.obs_source','core.updater','core.update_protocol','core.version','cryptography','PIL.Image','jsonschema'):
     assert module in pyz.toc,module
-print('PASS: packaged GUI/online theme library/docs/two preset assets/updater modules; no removed OC or personal configuration; EXE not launched')
+print('PASS: packaged GUI/OBS split-opacity controls/icon/online themes/docs/updater; account auto-room only; no personal configuration; EXE not launched')

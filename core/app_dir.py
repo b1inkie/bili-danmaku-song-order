@@ -14,6 +14,9 @@ DEFAULT_SONG_BLACKLIST = ("义勇军进行曲", "威风堂堂")
 
 def get_app_dir() -> str:
     """获取应用目录（配置文件、黑名单等用户文件存放位置）"""
+    managed = os.environ.get('BILI_SONGDESK_DATA_DIR')
+    if managed and not getattr(sys, 'frozen', False):
+        return os.path.abspath(managed)
     if getattr(sys, 'frozen', False):
         # PyInstaller 打包后，exe 所在目录
         return os.path.dirname(sys.executable)
@@ -58,4 +61,12 @@ def get_web_dir() -> str:
             return os.path.join(meipass, 'web')
         return os.path.join(get_app_dir(), 'web')
     else:
-        return os.path.join(get_app_dir(), 'web')
+        return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'web')
+
+
+def get_web_url(filename):
+    """Managed instances share one assigned loopback HTTP resource port for all windows."""
+    base = os.environ.get('BILI_SONGDESK_WEB_URL') if not getattr(sys, 'frozen', False) else None
+    if base:
+        return base.rstrip('/') + '/' + filename
+    return os.path.join(get_web_dir(), filename)

@@ -1,6 +1,8 @@
 # Config file - contains login credentials and personal settings
 config.json
 cookies.json
+obs-source.json
+obs-source.json.tmp
 song_blacklist.txt
 .A歌曲黑名单.txt
 

@@ -89,8 +89,8 @@ with tempfile.TemporaryDirectory() as temporary:
    for size in ['920,600','1180,780','1440,900']:
     ev("document.getElementById('preview-size').value="+json.dumps(size)+";fitPreview()")
     time.sleep(.2)
-    result=json.loads(ev("(()=>{const f=document.getElementById('theme-preview'),d=f.contentDocument,s=d.querySelector('.haruka-scene').getBoundingClientRect(),b=d.querySelector('.actionbar').getBoundingClientRect();return JSON.stringify({overflow:d.documentElement.scrollWidth>f.contentWindow.innerWidth,sceneLeft:s.left,barRight:b.right,buttons:d.querySelectorAll('.capture-actions button').length})})()"))
-    assert not result['overflow'] and result['sceneLeft']>=result['barRight'] and result['buttons']==3,result
+    result=json.loads(ev("(()=>{const f=document.getElementById('theme-preview'),d=f.contentDocument,s=d.querySelector('.haruka-scene').getBoundingClientRect(),b=d.querySelector('.actionbar').getBoundingClientRect(),buttons=Array.from(d.querySelectorAll('.capture-actions button')),rs=buttons.map(e=>e.getBoundingClientRect());return JSON.stringify({overflow:d.documentElement.scrollWidth>f.contentWindow.innerWidth,sceneLeft:s.left,barRight:b.right,buttons:buttons.length,obs:buttons.some(e=>e.id==='btn-obs-source'),sameRow:rs.every(r=>r.top===rs[0].top),inside:rs.every(r=>r.left>=0&&r.right<=f.contentWindow.innerWidth),adjacent:rs.every((r,i)=>!i||r.left>=rs[i-1].right)})})()"))
+    assert not result['overflow'] and result['sceneLeft']>=result['barRight'] and result['buttons']==4 and result['obs'] and result['sameRow'] and result['inside'] and result['adjacent'],result
    for side in ['left','right']:
     for ratio in [.28,.43]:
      ev("put('layout.characterSide',"+json.dumps(side)+");put('layout.characterRatio',"+str(ratio)+");put('layout.introHeight',140);document.getElementById('preview-size').value='920,600';fitPreview()")

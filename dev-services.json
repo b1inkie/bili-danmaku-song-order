@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "bili-danmaku-song-order",
+  "name": "B站点歌台",
+  "root": "D:\\ai\\bili-danmaku-song-order",
+  "services": [
+    {
+      "id": "gui",
+      "name": "点歌台GUI（固定 main 数据）",
+      "cwd": ".",
+      "program": "C:\\minicoda\\python.exe",
+      "args": ["-u", "-X", "utf8", ".dev-services/start.py", "--service", "gui", "--name", "main", "--port", "${ports.http}", "--instance", "${instanceId}"],
+      "ports": [{"name": "http", "preferred": 3004, "onConflict": "allocate"}],
+      "stop": {"program": "C:\\minicoda\\python.exe", "args": ["-X", "utf8", ".dev-services/stop.py", "--service", "gui", "--name", "main", "--port", "${ports.http}", "--instance", "${instanceId}"], "timeoutMs": 5000}
+    },
+    {
+      "id": "preview",
+      "name": "离线GUI预览（无登录和播放器）",
+      "cwd": ".",
+      "program": "C:\\minicoda\\python.exe",
+      "args": ["-u", "-X", "utf8", ".dev-services/start.py", "--service", "preview", "--name", "preview", "--port", "${ports.http}", "--instance", "${instanceId}"],
+      "ports": [{"name": "http", "preferred": 3005, "onConflict": "allocate"}],
+      "stop": {"program": "C:\\minicoda\\python.exe", "args": ["-X", "utf8", ".dev-services/stop.py", "--service", "preview", "--name", "preview", "--port", "${ports.http}", "--instance", "${instanceId}"], "timeoutMs": 5000}
+    }
+  ]
+}

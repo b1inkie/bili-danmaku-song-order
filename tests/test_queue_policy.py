@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from core.player import Player
 from core.settings import Settings
 from core.queue_runtime import INSTALL, REMOVE_ENDED, TICK
@@ -58,6 +58,42 @@ class CapacityTests(unittest.IsolatedAsyncioTestCase):
         await player.queue_tick(True)
         self.assertEqual(player._evaluate.await_count,3) # no acknowledgement/removal while paused
 
+    async def test_completed_song_acknowledged_only_after_removal_is_confirmed(self):
+        player = Player()
+        event = {'id': '1', 'seq': 1, 'playId': '1_a'}
+        player._evaluate = AsyncMock(side_effect=[
+            True, {'mode': 'playOrder', 'events': [event]}, 'sent',
+            {'queue': [1, 2]}, {'queue': [2]}, True,
+        ])
+        with patch('core.player.asyncio.sleep', new_callable=AsyncMock) as sleep:
+            await player.queue_tick(True)
+        sleep.assert_awaited_once_with(.15)
+        self.assertEqual(player._evaluate.await_count, 6)
+        self.assertIn('e.seq!==1', player._evaluate.await_args.args[0])
+
+    async def test_unconfirmed_removal_keeps_event_for_retry(self):
+        player = Player()
+        event = {'id': '1', 'seq': 1, 'playId': '1_a'}
+        player._evaluate = AsyncMock(side_effect=[
+            True, {'mode': 'playOrder', 'events': [event]}, 'sent',
+            *[{'queue': [1, 2]} for _ in range(15)],
+        ])
+        with patch('core.player.asyncio.sleep', new_callable=AsyncMock):
+            with self.assertRaisesRegex(RuntimeError, '未确认已播歌曲移除'):
+                await player.queue_tick(True)
+        self.assertEqual(player._evaluate.await_count, 18)
+        self.assertFalse(any('q.events=q.events.filter' in call.args[0]
+                             for call in player._evaluate.await_args_list))
+
+    async def test_disabled_consumer_does_not_remove_songs(self):
+        player = Player()
+        player._evaluate = AsyncMock(return_value=True)
+        await player.queue_tick(False)
+        player._evaluate.assert_awaited_once()
+        expression = player._evaluate.await_args.args[0]
+        self.assertIn('q.active=false;q.events=[]', expression)
+        self.assertNotIn('playingList/removeItemFromCurPlayingListByIds', expression)
+
 class NativeHookTests(unittest.TestCase):
     def test_end_callback_guards_and_mode_preserves_queue(self):
         script=r'''
@@ -76,5 +112,47 @@ assert.strictEqual(window.__songdesk.consumer.events.length,1);
 })().catch(e=>{console.error(e);process.exit(1)});
 '''.replace('INSTALL',INSTALL).replace('TICK',TICK.replace('ENABLED','true')).replace('REMOVE',REMOVE_ENDED.replace('INPUT',json.dumps({'id':'1','playId':'1_a'}),1))
         subprocess.run(['node','-e',script],check=True,capture_output=True)
+
+    def test_natural_end_removes_only_finished_song_and_last_song_stops(self):
+        script = r'''
+const assert = require('assert');
+const first = {resourceId: 1}, next = {resourceId: 2};
+const state = {
+  playing: {curPlaying: next, playId: '2_a', playingState: 2},
+  playingList: {curPlayingList: [first, next]}
+};
+const calls = [];
+global.window = {__songdesk: {store: {
+  getStore: () => state,
+  getDispatch: () => async action => {
+    calls.push(action.type);
+    if (action.type === 'playing/stop') state.playing.playingState = 0;
+    if (action.type === 'playing/clearPlayingInfo') state.playing.curPlaying = null;
+    if (action.type === 'playingList/removeItemFromCurPlayingListByIds') {
+      const ids = action.payload.removeIds.map(item => item.resourceId);
+      state.playingList.curPlayingList = state.playingList.curPlayingList.filter(item => !ids.includes(item.resourceId));
+    }
+  }
+}}};
+(async () => {
+  assert.strictEqual(await REMOVE_FIRST, 'sent');
+  assert.deepStrictEqual(state.playingList.curPlayingList, [next]);
+  assert.strictEqual(state.playing.curPlaying, next);
+  assert.strictEqual(state.playing.playingState, 2);
+  assert.deepStrictEqual(calls, ['playingList/removeItemFromCurPlayingListByIds']);
+  calls.length = 0;
+  state.playing.playingState = -1;
+  assert.strictEqual(await REMOVE_LAST, 'sent');
+  assert.deepStrictEqual(state.playingList.curPlayingList, []);
+  assert.strictEqual(state.playing.curPlaying, null);
+  assert.strictEqual(state.playing.playingState, 0);
+  assert.deepStrictEqual(calls, ['playing/stop', 'playing/clearPlayingInfo', 'playingList/removeItemFromCurPlayingListByIds']);
+  calls.length = 0;
+  assert.strictEqual(await REMOVE_FIRST, 'removed');
+  assert.deepStrictEqual(calls, []);
+})().catch(error => {console.error(error); process.exit(1)});
+'''.replace('REMOVE_FIRST', REMOVE_ENDED.replace('INPUT', json.dumps({'id': '1', 'playId': '1_a'}), 1)).replace(
+            'REMOVE_LAST', REMOVE_ENDED.replace('INPUT', json.dumps({'id': '2', 'playId': '2_a'}), 1))
+        subprocess.run(['node', '-e', script], check=True, capture_output=True)
 
 if __name__=='__main__':unittest.main()

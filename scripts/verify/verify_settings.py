@@ -12,9 +12,14 @@ import webview
 import main_gui
 
 class MockApi:
-    def __init__(self): self.ready=False; self.launches=0; self.author_opened=0
+    def __init__(self):
+        self.ready=False; self.launches=0; self.author_opened=0; self.starts=[]
+        self.state={"roomid":"12345678","account":{"uname":"测试账号","uid":123},"listening":False,
+                    "room_status":"当前账号的直播间：12345678"}
     def open_author_bilibili(self): self.author_opened+=1; return True
-    def get_state(self): return {"roomid":"","account":None,"listening":False}
+    def get_state(self): return self.state
+    def start_listen(self, *args): self.starts.append(args)
+    def stop_listen(self): pass
     def poll_events(self): return []
     def get_blacklist(self): return ''
     def get_queue_policy(self): return getattr(self,'policy',{'enabled':False,'maximum':10})
@@ -40,12 +45,12 @@ PROBE=r'''(() => {
  const sections=[...document.querySelectorAll('.settings-section')].map(e=>({gap:getComputedStyle(e).gap,padding:getComputedStyle(e).paddingBottom}));
  const topItems=[...document.querySelector('.drag-area').children,...document.querySelector('.top-actions').children];
  let overlap=false;for(let i=1;i<topItems.length;i++){const a=topItems[i-1].getBoundingClientRect(),b=topItems[i].getBoundingClientRect();if(a.right>b.left+1)overlap=true;}
- const roomInput=box('#input-roomid'),roomButton=box('#btn-save-roomid'),textarea=box('#input-blacklist'),save=box('#btn-save-blacklist');
+ const textarea=box('#input-blacklist'),save=box('#btn-save-blacklist');
  const modal=box('.modal-card');
  const hit=document.elementFromPoint(modal.x+20,modal.y+20);
  const r={theme:document.documentElement.dataset.theme,viewport:[innerWidth,innerHeight],order:theme.right<=player.x&&player.right<=settings.x,
    overlap,modal,bodyHorizontalOverflow:body.scrollWidth>body.clientWidth,
-   rowAligned:Math.abs(roomInput.h-roomButton.h)<1,
+   autoRoom:!document.getElementById('input-roomid')&&!document.getElementById('btn-save-roomid')&&document.getElementById('account-room-note').textContent.includes('12345678'),
    saveGap:save.y-textarea.bottom,
    sectionSpacing:sections,
    modalOnTop:!!hit.closest('.modal-card'),state:document.getElementById('btn-player-connect').dataset.state};
@@ -62,7 +67,7 @@ def worker():
             window.evaluate_js('setTheme('+json.dumps(theme)+')');time.sleep(.3)
             r=json.loads(window.evaluate_js(PROBE));results.append(r)
             assert r['order'] and not r['overlap'] and not r['bodyHorizontalOverflow'],r
-            assert r['rowAligned'] and r['saveGap']>=11 and r['modalOnTop'],r
+            assert r['autoRoom'] and r['saveGap']>=11 and r['modalOnTop'],r
             assert all(s['gap']=='12px' for s in r['sectionSpacing']),r
             assert r['modal']['y']>=0 and r['modal']['bottom']<=h,r
             window.evaluate_js('openSettings()')
@@ -70,6 +75,27 @@ def worker():
             assert author['visible'] and author['hit'] and '1160389658' in author['text'],author
     window.evaluate_js("document.getElementById('btn-author-bilibili').click()")
     time.sleep(.2);assert mock.author_opened==1
+    window.evaluate_js("closeSettings();document.getElementById('btn-listen').click()")
+    time.sleep(.3)
+    assert mock.starts==[()],mock.starts
+    mock.state={"roomid":"87654321","account":{"uname":"新账号","uid":456},"listening":False,
+                "room_status":"当前账号的直播间：87654321"}
+    window.evaluate_js('pollOnce()');time.sleep(.3)
+    assert window.evaluate_js("document.getElementById('room-chip').textContent")=='房间 87654321'
+    assert '新账号' in window.evaluate_js("document.getElementById('account-note').textContent")
+    mock.state={"roomid":"","account":{"uname":"无直播间账号","uid":789},"listening":False,
+                "room_status":"当前账号尚未开通直播间，请先在 B 站开通后重试"}
+    window.evaluate_js('pollOnce()');time.sleep(.3)
+    assert window.evaluate_js("document.getElementById('room-chip').textContent==='房间 —'&&document.getElementById('room-chip').disabled")
+    assert '尚未开通' in window.evaluate_js("document.getElementById('account-room-note').textContent")
+    window.evaluate_js("document.getElementById('btn-listen').click()")
+    time.sleep(.3);assert mock.starts==[(),()],mock.starts
+    window.evaluate_js("applyEvent({type:'login',phase:'switching'})")
+    assert window.evaluate_js("state.account===null&&state.roomid===''&&document.getElementById('room-chip').textContent==='房间 —'")
+    mock.state={"roomid":"","account":None,"listening":False,"room_status":"未登录"}
+    window.evaluate_js("applyEvent({type:'login',phase:'guest'});document.getElementById('btn-listen').click()")
+    assert window.evaluate_js("!document.getElementById('modal-settings').classList.contains('hidden')")
+    assert mock.starts==[(),()],mock.starts
     window.evaluate_js("openSettings();document.getElementById('queue-limit-enabled').checked=true;document.getElementById('queue-limit-maximum').value='5';document.getElementById('btn-save-queue-policy').click()")
     assert window.evaluate_js("!!document.querySelector('.confirm-card')")
     window.evaluate_js("document.querySelector('[data-confirm-accept]').click()")
@@ -91,6 +117,8 @@ def worker():
     print(json.dumps(results,ensure_ascii=False),flush=True)
     print('PASS: 9 layouts, offline -> connect -> ready -> offline',flush=True)
  except Exception as e:
+    import traceback
+    traceback.print_exc()
     errors.append(str(e));print('FAIL: '+str(e),flush=True)
  finally:window.destroy()
 threading.Thread(target=worker,daemon=True).start()

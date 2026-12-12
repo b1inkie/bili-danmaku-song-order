@@ -1,0 +1,23 @@
+/* OBS 透明背景与文字分层合成；小窗保留控制底色预览，不淡出操作按钮。 */
+html[data-obs-source="true"], html[data-obs-source="true"] body { background: transparent !important; color-scheme: normal; }
+html[data-obs-source="true"] .capture-shell { padding-top: 14px; }
+html[data-obs-source="true"]:not([data-obs-ready="true"]) .capture-shell { visibility: hidden; }
+html[data-obs-source="true"] .capture-toolbar,
+html[data-obs-source="true"] #fade-panel,
+html[data-obs-source="true"] .capture-titlebar,
+html[data-obs-source="true"] .resize-edge,
+html[data-obs-source="true"] #opacity-panel,
+html[data-obs-source="true"] #tool-message,
+html[data-obs-source="true"] #obs-source-dialog { display: none !important; }
+/* 共用入口对话框，不改变主窗/小窗原有窗口透明度与拖拽区域。 */
+.obs-link-modal { position: fixed; inset: 0; z-index: 500; display: flex; align-items: center; justify-content: center; padding: 12px; background: #0008; }
+.obs-link-card { display: flex; flex-direction: column; width: min(440px, 100%); max-height: 100%; min-height: 0; overflow: hidden; padding: 18px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); color: var(--text); font: 13px/1.65 "Microsoft YaHei UI", "Segoe UI", sans-serif; box-shadow: 0 12px 35px #0005; }
+.obs-link-body { min-height: 0; overflow: auto; }
+.obs-link-card > h2, .obs-link-actions { flex: none; }
+.obs-link-card h2 { margin: 0 0 10px; font-size: 16px; }
+.obs-link-card p { margin: 8px 0; }
+.obs-link-card input { display: block; width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); color: var(--text); font: inherit; }
+.obs-link-actions { display: flex; gap: 8px; margin-top: 14px; }
+.obs-link-actions button { flex: 1; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
+.obs-link-actions button:hover { border-color: var(--accent); color: var(--accent); }
+.obs-link-card [role="status"] { color: var(--accent); }

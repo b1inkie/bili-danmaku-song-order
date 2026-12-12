@@ -112,7 +112,7 @@ def build(mode: str = "gui"):
             "clr", "qrcode", "qrcode.image.svg",
             "core", "core.engine", "core.settings", "core.player",
             "core.danmaku_service", "core.events", "core.playlist_runtime", "core.queue_runtime",
-            "core.capture_window",
+            "core.capture_window", "core.obs_source",
             "core.theme_manager", "core.theme_workshop", "core.theme_catalog", "PIL.Image", "PIL.WebPImagePlugin", "jsonschema",
             "core.bili_login", "core.qr_page", "core.config", "core.song_commands", "core.app_dir",
             "core.updater", "core.update_protocol", "core.version", "cryptography.hazmat.primitives.asymmetric.ed25519",

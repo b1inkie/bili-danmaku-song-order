@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="confirm-dialog.css">
   <link rel="stylesheet" href="theme-custom.css">
   <link rel="stylesheet" href="update-preview.css">
+  <link rel="stylesheet" href="obs-source.css">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -115,6 +116,7 @@
         <div class="capture-actions action-group" aria-label="点歌控制与直播歌单小窗">
           <button class="btn btn-ghost btn-small" id="btn-capture-toggle" aria-pressed="false">召唤小窗</button>
           <button class="btn btn-ghost btn-small" id="btn-capture-reset" title="将歌单小窗移回当前屏幕的可见位置">重置小窗位置</button>
+          <button class="btn btn-ghost btn-small" id="btn-obs-source" title="OBS 透明歌单：与小窗同步透明度">OBS 歌单</button>
           <button class="player-connection listen-status" id="btn-listen" data-state="offline" aria-pressed="false"><span class="player-connection-dot" aria-hidden="true"></span><span>已暂停 · 恢复</span></button>
         </div>
       </div>
@@ -152,21 +154,12 @@
             <p class="setting-note" id="update-schedule-note">启动5秒后检查，此后每4小时检查。</p>
           </section>
           <section class="settings-section">
-            <div class="settings-heading"><h3>直播间</h3><span class="settings-caption">弹幕点歌来源</span></div>
-            <label class="setting-label" for="input-roomid">直播间房间号</label>
-            <div class="setting-row">
-              <input id="input-roomid" placeholder="请输入数字房间号" inputmode="numeric">
-              <button class="btn btn-primary btn-small" id="btn-save-roomid">保存并连接</button>
-            </div>
-            <p class="setting-note">未设置时使用登录账号的直播间；修改后点击保存并连接。</p>
-          </section>
-
-          <section class="settings-section">
             <div class="settings-heading"><h3>账号</h3><span class="settings-caption">哔哩哔哩</span></div>
             <div class="setting-account-row">
               <p class="setting-account" id="account-note">当前：—</p>
               <button class="btn btn-ghost btn-small" id="btn-rescan">切换账号</button>
             </div>
+            <p class="setting-note" id="account-room-note" role="status">登录后自动连接该账号的直播间，无需填写房间号。</p>
           </section>
 
           <section class="settings-section">
@@ -216,5 +209,6 @@
   <script src="update-preview.js"></script>
   <script src="updater.js"></script>
   <script src="app.js"></script>
+  <script src="obs-link.js"></script>
 </body>
 </html>

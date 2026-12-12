@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,6 +69,18 @@ class LayoutTests(unittest.TestCase):
                 self.assertEqual(icon.format,'ICO')
                 self.assertEqual(icon.ico.sizes(), {(x,x) for x in (16,24,32,48,64,128,256)})
                 self.assertEqual(icon.convert('RGBA').getpixel((0,0))[3],80)
+
+    def test_native_icon_cleanup_is_explicit_not_async_closed_callback(self):
+        import main_gui
+        first, second = Mock(), Mock()
+        with patch.object(main_gui, '_window_icons', [first, second]):
+            main_gui.release_window_icons()
+            first.Dispose.assert_called_once_with()
+            second.Dispose.assert_called_once_with()
+            self.assertEqual(main_gui._window_icons, [])
+            main_gui.release_window_icons()
+            first.Dispose.assert_called_once_with()
+            second.Dispose.assert_called_once_with()
 
 if __name__ == '__main__':
     unittest.main()

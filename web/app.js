@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   account: null,
   roomid: "",
+  roomStatus: "登录后自动连接自己的直播间",
   listening: false,
   hasCookie: false,
   queue: [],      // {id, phase, name, singer, source, requester, manual, interval, ts}
@@ -80,20 +81,43 @@ function setConn(st, roomid) {
   c.dataset.state = st;
   const map = { open: "已连接", connecting: "连接中…", closed: "未连接" };
   escText($("conn-text"), map[st] || st);
-  if (roomid) $("room-chip").textContent = "房间 " + roomid;
+  if (roomid !== undefined) state.roomid = String(roomid || "");
+  $("room-chip").textContent = state.roomid ? "房间 " + state.roomid : "房间 —";
+  $("room-chip").disabled = !state.roomid;
 }
 
 function setAccountChip() {
   $("account-chip").textContent = state.account ? state.account.uname : "未登录";
+  $("account-note").textContent = state.account
+    ? `当前：${state.account.uname}（UID ${state.account.uid}）`
+    : "当前：未登录";
+  $("account-room-note").textContent = state.roomStatus || (state.roomid
+    ? `自动连接当前账号的直播间：${state.roomid}`
+    : "登录后自动连接该账号的直播间，无需填写房间号。");
 }
 
 function setListenBtn() {
   const button = $("btn-listen");
   button.dataset.state = state.listening ? "ready" : "offline";
   button.setAttribute("aria-pressed", String(state.listening));
-  button.title = state.listening ? "正在接收弹幕点歌，点击暂停" : "已暂停接收点歌，点击恢复";
-  button.replaceChildren(el("span", "player-connection-dot"), el("span", null, state.listening ? "接单中 · 暂停" : "已暂停 · 恢复"));
+  button.title = state.listening ? "正在接收弹幕点歌，点击暂停"
+    : !state.account ? "请先登录，自动连接自己的直播间"
+    : !state.roomid ? "重新获取当前账号的直播间并连接" : "已暂停接收点歌，点击恢复";
+  const label = state.listening ? "接单中 · 暂停" : !state.account ? "未登录 · 设置"
+    : !state.roomid ? "重试连接" : "已暂停 · 恢复";
+  button.replaceChildren(el("span", "player-connection-dot"), el("span", null, label));
   button.firstChild.setAttribute("aria-hidden", "true");
+}
+
+function syncAccountState(snapshot) {
+  state.account = snapshot.account || null;
+  state.roomid = snapshot.roomid || "";
+  state.roomStatus = snapshot.room_status || "";
+  state.listening = !!snapshot.listening;
+  setAccountChip();
+  const phase = state.listening ? "open" : $("conn").dataset.state === "connecting" && state.roomid ? "connecting" : "closed";
+  setConn(phase, state.roomid);
+  setListenBtn();
 }
 
 
@@ -288,9 +312,13 @@ async function editPlaylist(songId, command, direction = 0) {
 function applyEvent(e) {
   switch (e.type) {
     case "login": {
-      if (e.phase === "checking") { loginView(true); setLoginText("正在检查本地登录状态…"); }
-      else if (e.phase === "confirm") { loginView(true); showConfirm(e.uname, e.uid); }
-      else if (e.phase === "switching") { loginView(true); setLoginText("正在切换账号…"); hideQr(); }
+      if (e.phase === "checking" || e.phase === "switching") {
+        syncAccountState({room_status:"登录后自动获取当前账号的直播间"});
+        loginView(true);
+        setLoginText(e.phase === "checking" ? "正在检查本地登录状态…" : "正在切换账号…");
+        hideQr();
+        $("confirm-box").classList.add("hidden");
+      } else if (e.phase === "confirm") { loginView(true); showConfirm(e.uname, e.uid); }
       else if (e.phase === "ok") {
         state.account = { uname: e.uname, uid: e.uid };
         setAccountChip();
@@ -299,10 +327,11 @@ function applyEvent(e) {
         loginView(false);
         toast("已登录：" + e.uname, "ok");
       } else if (e.phase === "guest") {
-        state.account = null;
-        setAccountChip();
+        syncAccountState({room_status:"未登录，请在设置中登录后自动连接自己的直播间"});
+        hideQr();
+        $("confirm-box").classList.add("hidden");
         loginView(false);
-        toast("未登录，弹幕用户名会打码显示", "err");
+        toast("未登录，无法自动连接直播间；可在设置中重新登录", "err");
       }
       break;
     }
@@ -311,9 +340,12 @@ function applyEvent(e) {
       else hideQr();
       break;
     }
-    case "need_roomid": {
-      openSettings();
-      toast("请先在设置中填写直播间房间号");
+    case "room": {
+      state.roomid = e.roomid || "";
+      state.roomStatus = e.message || "";
+      setAccountChip();
+      setConn("closed", state.roomid);
+      setListenBtn();
       break;
     }
     case "conn": {
@@ -361,14 +393,7 @@ function pollOnce() {
     if (Array.isArray(events)) events.forEach(applyEvent);
     // 同步监听状态兜底
     return a.get_state().then((s) => {
-      state.roomid = s.roomid || "";
-      if (s.account) { state.account = s.account; setAccountChip(); }
-      if (!s.listening && state.listening && $("conn").dataset.state === "open") {
-        state.listening = false; setConn("closed"); setListenBtn();
-      }
-      if (!$("room-chip").textContent || $("room-chip").textContent === "房间 —") {
-        $("room-chip").textContent = s.roomid ? "房间 " + s.roomid : "房间 —";
-      }
+      syncAccountState(s);
     });
   }).catch(() => {});
 }
@@ -377,10 +402,7 @@ function pollOnce() {
 
 function openSettings() {
   $("modal-settings").classList.remove("hidden");
-  $("input-roomid").value = state.roomid || "";
-  $("account-note").textContent = state.account
-    ? `当前：${state.account.uname}（UID ${state.account.uid}）`
-    : "当前：未登录（弹幕用户名会打码）";
+  setAccountChip();
   call("get_blacklist").then((t) => { $("input-blacklist").value = t || ""; });
   if (api()?.get_queue_policy) api().get_queue_policy().then(p => {
     $("queue-limit-enabled").checked = p.enabled;
@@ -508,11 +530,6 @@ function bindEvents() {
   $("btn-close-settings").onclick = closeSettings;
   $("modal-settings").addEventListener("click", (e) => { if (e.target === $("modal-settings")) closeSettings(); });
 
-  $("btn-save-roomid").onclick = () => {
-    const v = $("input-roomid").value.trim();
-    call("start_listen", v).then(() => { state.roomid = v; closeSettings(); });
-  };
-
   $("btn-rescan").onclick = () => {
     closeSettings();
     loginView(true);
@@ -555,9 +572,8 @@ function bindEvents() {
     if (state.listening) {
       call("stop_listen");
     } else {
-      const roomid = state.roomid || $("input-roomid").value.trim();
-      if (!roomid) { openSettings(); toast("请先填写直播间房间号"); return; }
-      call("start_listen", roomid);
+      if (!state.account) { openSettings(); toast("请先登录 B 站账号，自动连接自己的直播间"); return; }
+      call("start_listen");
     }
   };
 
@@ -749,12 +765,7 @@ function init() {
     else if (a.set_capture_theme) a.set_capture_theme(document.documentElement.dataset.theme).catch(() => {});
     refreshCaptureState();
     setInterval(refreshCaptureState, 1000);
-    a.get_state().then((s) => {
-      state.roomid = s.roomid || "";
-      state.account = s.account;
-      setAccountChip();
-      if (s.roomid) setConn("closed", s.roomid);
-    });
+    a.get_state().then(syncAccountState);
     setInterval(pollOnce, 380);
     pollOnce();
     refreshPlayerStatus();

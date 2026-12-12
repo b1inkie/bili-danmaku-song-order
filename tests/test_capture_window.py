@@ -14,15 +14,16 @@ SNAPSHOT = {"current": "1", "playing": True, "items": [
 class Event:
     def __init__(self): self.callbacks = []
     def __iadd__(self, callback): self.callbacks.append(callback); return self
-    def fire(self):
-        for callback in self.callbacks: callback()
+    def fire(self, *args):
+        for callback in self.callbacks: callback(*args)
 
 
 class Window:
     def __init__(self, **kwargs):
         self.width, self.height = kwargs["width"], kwargs["height"]
         self.events = types.SimpleNamespace(closed=Event(), shown=Event(), resized=Event())
-        self.native = types.SimpleNamespace(InvokeRequired=False, Opacity=1.0, TopMost=False)
+        self.native = types.SimpleNamespace(InvokeRequired=False, Opacity=1.0, TopMost=False,
+                                            ContainsFocus=True, Activated=Event(), Deactivate=Event())
         self.resize = Mock()
         self.hide, self.show, self.restore, self.move = Mock(), Mock(), Mock(), Mock()
         self.destroy = Mock(side_effect=self.events.closed.fire)
@@ -117,33 +118,114 @@ class WindowTests(unittest.TestCase):
     def test_capture_bridge_only_exposes_read_data(self):
         api = CaptureApi(self.controller, self.feed)
         self.assertEqual({name for name in dir(api) if not name.startswith("_")},
-                         {"get_view", "set_opacity", "set_pinned", "set_compact", "hide_window", "get_geometry", "resize_window"})
+                         {"get_view", "get_preferences", "set_background_opacity", "set_text_opacity", "set_auto_fade", "set_fade_settings", "set_pinned", "set_compact", "hide_window", "get_geometry", "resize_window", "get_obs_source", "copy_obs_source"})
         self.controller.set_theme("haruka")
         self.assertEqual(api.get_view()["theme"], "haruka")
         with self.assertRaises(ValueError): self.controller.set_theme("invalid")
 
-    def test_opacity_and_pin_apply_native_and_survive_recreate(self):
+    def test_split_opacity_preserves_controls_and_survives_recreate(self):
         self.controller.toggle()
         window = self.controller._window
-        self.controller.set_opacity(70)
+        self.controller.set_background_opacity(70)
+        self.controller.set_text_opacity(0)
         self.controller.set_pinned(True)
         self.controller.set_compact(True)
-        self.assertEqual(window.native.Opacity, .7)
+        self.assertEqual(window.native.Opacity, 1)
         self.assertTrue(window.native.TopMost)
         window.destroy()
         self.controller.toggle()
-        self.assertEqual(self.controller.preferences(), {"opacity": 70, "pinned": True, "compact": True})
+        preferences = self.controller.preferences()
+        self.assertEqual(preferences['backgroundOpacity'], 70)
+        self.assertEqual(preferences['textOpacity'], 0)
+        self.assertTrue(preferences['pinned'])
+        self.assertTrue(preferences['compact'])
         with patch.object(self.controller, "_shape"):
             self.controller._shown(self.controller._window)
-        self.assertEqual(self.controller._window.native.Opacity, .7)
+        self.assertEqual(self.controller._window.native.Opacity, 1)
 
     def test_invalid_window_preferences_rejected(self):
-        for value in (0, 39, 101, float('nan'), float('inf')):
-            with self.assertRaises(ValueError): self.controller.set_opacity(value)
+        for value in (-1, 101, float('nan'), float('inf'), True, '50', None):
+            with self.assertRaises(ValueError): self.controller.set_background_opacity(value)
+            with self.assertRaises(ValueError): self.controller.set_text_opacity(value)
+        for delay in (0, 31, 1.5, True, '5', float('nan'), float('inf')):
+            with self.assertRaises(ValueError): self.controller.set_fade_settings(delay, 0)
+        with self.assertRaises(ValueError): self.controller.set_fade_settings(5, -1)
+        with self.assertRaises(ValueError): self.controller.set_auto_fade(1)
         with self.assertRaises(ValueError): self.controller.set_pinned("true")
         with self.assertRaises(ValueError): self.controller.set_compact(1)
         with self.assertRaises(ValueError): self.controller.resize(100, 100, "se")
         with self.assertRaises(ValueError): self.controller.resize(420, 620, "invalid")
+
+    def test_changing_fade_sliders_enables_auto_without_extra_toggle(self):
+        self.controller.set_background_opacity(75)
+        with patch('core.capture_window.time.monotonic', return_value=100) as clock:
+            self.controller._set_focused(True)
+            self.assertFalse(self.controller.preferences()['autoFade'])
+            value = self.controller.set_fade_settings(1, 0)
+            self.assertTrue(value['autoFade'])
+            self.assertEqual(value['effectiveBackgroundOpacity'], 75)
+            self.controller._set_focused(False)
+            clock.return_value = 101
+            self.assertEqual(self.controller.preferences()['effectiveBackgroundOpacity'], 0)
+            fixed = self.controller.set_auto_fade(False)
+            self.assertFalse(fixed['autoFade'])
+            self.assertEqual(fixed['effectiveBackgroundOpacity'], 75)
+            # 固定后重新调滑杆才重启计时；仅查看偏好不改变固定状态。
+            clock.return_value = 200
+            self.assertFalse(self.controller.preferences()['faded'])
+            value = self.controller.set_fade_settings(2, 20)
+            self.assertTrue(value['autoFade'])
+            self.assertFalse(value['faded'])
+            clock.return_value = 201.99
+            self.assertFalse(self.controller.preferences()['faded'])
+            clock.return_value = 202
+            self.assertEqual(self.controller.preferences()['effectiveBackgroundOpacity'], 20)
+
+    def test_focus_delay_fixed_and_boundaries(self):
+        self.controller.set_background_opacity(80)
+        self.controller.set_text_opacity(60)
+        with patch('core.capture_window.time.monotonic', return_value=100) as clock:
+            self.controller._set_focused(True)
+            self.controller.set_fade_settings(1, 0)
+            self.controller.set_auto_fade(True)
+            clock.return_value = 200
+            self.assertEqual(self.controller.preferences()['effectiveBackgroundOpacity'], 80)
+            self.controller._set_focused(False)
+            clock.return_value = 200.99
+            self.assertFalse(self.controller.preferences()['faded'])
+            clock.return_value = 201
+            self.assertEqual(self.controller.preferences()['effectiveBackgroundOpacity'], 0)
+            self.assertEqual(self.controller.preferences()['textOpacity'], 60)
+            self.controller.set_auto_fade(False)
+            self.assertEqual(self.controller.preferences()['effectiveBackgroundOpacity'], 80)
+            self.controller.set_fade_settings(30, 100)
+            self.controller.set_auto_fade(True)
+            clock.return_value = 230.99
+            self.assertFalse(self.controller.preferences()['faded'])
+            clock.return_value = 231
+            self.assertEqual(self.controller.preferences()['effectiveBackgroundOpacity'], 100)
+            self.controller._set_focused(True)
+            self.assertFalse(self.controller.preferences()['faded'])
+            self.assertEqual(self.controller.preferences()['effectiveBackgroundOpacity'], 80)
+
+    def test_native_focus_and_hidden_window_drive_shared_state(self):
+        self.controller.toggle()
+        window = self.controller._window
+        with patch.object(self.controller, '_shape'):
+            self.controller._shown(window)
+            self.controller._shown(window)
+        self.assertEqual(len(window.native.Activated.callbacks), 1)
+        self.assertTrue(self.controller.preferences()['focused'])
+        window.native.Deactivate.fire(None, None)
+        self.assertFalse(self.controller.preferences()['focused'])
+        window.native.Activated.fire(None, None)
+        self.assertTrue(self.controller.preferences()['focused'])
+        self.controller.hide()
+        self.assertFalse(self.controller.preferences()['focused'])
+        window.destroy()
+        self.controller.toggle()
+        window.native.Activated.fire(None, None)
+        self.assertFalse(self.controller.preferences()['focused'])
 
     def test_toolbar_hide_preserves_native_window(self):
         self.controller.toggle()

@@ -59,14 +59,14 @@ with tempfile.TemporaryDirectory() as tmp:
    wait(lambda:child.events.loaded.is_set())
    wait(lambda:child.evaluate_js("document.documentElement.dataset.customTheme||''")==draft['id'])
    assert child.evaluate_js("getComputedStyle(document.querySelector('.capture-shell')).fontSize")=='17px'
-   capture_style=json.loads(child.evaluate_js("JSON.stringify({bg:getComputedStyle(document.querySelector('.capture-shell')).backgroundColor,card:getComputedStyle(document.querySelector('.current-card')).backgroundColor,text:getComputedStyle(document.body).color,muted:getComputedStyle(document.querySelector('#connection-note')).color,compact:document.body.dataset.themeCompact,singer:getComputedStyle(document.querySelector('#current-singer')).display,image:document.documentElement.style.getPropertyValue('--custom-bg-image')})"))
+   capture_style=json.loads(child.evaluate_js("JSON.stringify({bg:getComputedStyle(document.querySelector('.capture-shell'),'::before').backgroundColor,card:getComputedStyle(document.querySelector('.current-card'),'::before').backgroundColor,text:getComputedStyle(document.body).color,muted:getComputedStyle(document.querySelector('#connection-note')).color,compact:document.body.dataset.themeCompact,singer:getComputedStyle(document.querySelector('#current-singer')).display,image:document.documentElement.style.getPropertyValue('--custom-bg-image')})"))
    assert capture_style=={'bg':'rgb(20, 37, 54)','card':'rgb(38, 55, 72)','text':'rgb(241, 226, 211)','muted':'rgb(161, 178, 195)','compact':'true','singer':'none','image':''},capture_style
    changed=manager.load(draft['id']);changed['text']['name']='更新名称';changed['capture'].update(background='#314253',fontSize=18,compact=False);manager.save(changed)
    time.sleep(1.2)
    assert window.evaluate_js("document.querySelector('.haruka-name>span').textContent")=='同步测试','saving active draft unexpectedly applied'
    manager.select(draft['id'])
    wait(lambda:window.evaluate_js("document.querySelector('.haruka-name>span').textContent")=='更新名称')
-   wait(lambda:child.evaluate_js("getComputedStyle(document.querySelector('.capture-shell')).backgroundColor")=='rgb(49, 66, 83)')
+   wait(lambda:child.evaluate_js("getComputedStyle(document.querySelector('.capture-shell'),'::before').backgroundColor")=='rgb(49, 66, 83)')
    assert child.evaluate_js("getComputedStyle(document.querySelector('.capture-shell')).fontSize")=='18px'
    assert child.evaluate_js("document.body.dataset.themeCompact")=='false'
    assert child.evaluate_js("getComputedStyle(document.querySelector('#current-singer')).display")!='none'

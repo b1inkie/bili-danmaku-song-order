@@ -6,7 +6,7 @@ import time
 
 import webview
 
-from core.app_dir import get_web_dir
+from core.app_dir import get_web_dir, get_web_url
 
 
 class PlaylistFeed:
@@ -54,12 +54,28 @@ class CaptureApi:
         self._feed = feed
 
     def get_view(self):
-        return {**self._feed.read(), "theme": self._controller.theme,
-                "window": self._controller.preferences(),
-                "customTheme": self._controller.theme_manager.state(capture=True) if self._controller.theme_manager else None}
+        return self._controller.get_view()
 
-    def set_opacity(self, percent):
-        return self._controller.set_opacity(percent)
+    def get_preferences(self):
+        return self._controller.preferences()
+
+    def set_background_opacity(self, percent):
+        return self._controller.set_background_opacity(percent)
+
+    def set_text_opacity(self, percent):
+        return self._controller.set_text_opacity(percent)
+
+    def set_auto_fade(self, enabled):
+        return self._controller.set_auto_fade(enabled)
+
+    def set_fade_settings(self, delay, percent):
+        return self._controller.set_fade_settings(delay, percent)
+
+    def get_obs_source(self):
+        return self._controller.obs_source_info()
+
+    def copy_obs_source(self):
+        return self._controller.copy_obs_source()
 
     def set_pinned(self, enabled):
         return self._controller.set_pinned(enabled)
@@ -94,12 +110,77 @@ class CaptureWindow:
         self._lock = threading.Lock()
         self.theme = "dark"
         self.theme_manager = None
-        self._opacity = 100
+        self._background_opacity = 100
+        self._text_opacity = 100
+        self._auto_fade = False
+        self._fade_delay = 5
+        self._fade_opacity = 0
+        self._focused = False
+        self._blurred_at = time.monotonic()
+        self._preferences_lock = threading.RLock()
         self._pinned = False
         self._compact = False
+        self._obs = None
+        self._obs_lock = threading.Lock()
+
+    def get_view(self):
+        return {**self._feed.read(), "theme": self.theme, "window": self.preferences(),
+                "customTheme": self.theme_manager.state(capture=True) if self.theme_manager else None}
+
+    def obs_source_info(self):
+        from core.obs_source import ObsSource
+        with self._obs_lock:
+            if self._stopping:
+                raise RuntimeError("直播歌单服务已关闭")
+            if self._obs is None:
+                self._obs = ObsSource(self.get_view, self.preferences)
+            return self._obs.info()
+
+    def copy_obs_source(self):
+        info = self.obs_source_info()
+        window = self._window or self._owner()
+        if window is None:
+            raise RuntimeError("窗口尚未就绪")
+        def copy(form):
+            from System.Windows.Forms import Clipboard
+            Clipboard.SetText(info["url"])
+        self._native(window, copy)
+        return info
 
     def preferences(self):
-        return {"opacity": self._opacity, "pinned": self._pinned, "compact": self._compact}
+        with self._preferences_lock:
+            faded = (self._auto_fade and not self._focused
+                     and time.monotonic() - self._blurred_at >= self._fade_delay)
+            return {"backgroundOpacity": self._background_opacity, "textOpacity": self._text_opacity,
+                    "autoFade": self._auto_fade, "fadeDelay": self._fade_delay, "fadeOpacity": self._fade_opacity,
+                    "focused": self._focused, "faded": faded,
+                    "effectiveBackgroundOpacity": self._fade_opacity if faded else self._background_opacity,
+                    "pinned": self._pinned, "compact": self._compact}
+
+    def _set_focused(self, focused):
+        with self._preferences_lock:
+            if self._focused != focused:
+                self._focused = focused
+                if not focused:
+                    self._blurred_at = time.monotonic()
+
+    def _bind_focus(self, window):
+        """以原生窗口焦点为准，OBS/网页读取不会重置失焦倒计时。"""
+        if getattr(window, '_songdesk_focus_bound', False):
+            return
+        def bind(form):
+            def activated(sender, event):
+                if self._window is window:
+                    self._set_focused(True)
+            def deactivated(sender, event):
+                if self._window is window:
+                    self._set_focused(False)
+            form.Activated += activated
+            form.Deactivate += deactivated
+            window._songdesk_focus_handlers = (activated, deactivated)
+            self._set_focused(bool(form.ContainsFocus))
+        self._native(window, bind)
+        window._songdesk_focus_bound = True
 
     @staticmethod
     def _native(window, action):
@@ -111,15 +192,45 @@ class CaptureWindow:
         else:
             action(form)
 
-    def set_opacity(self, percent):
+    @staticmethod
+    def _percentage(value):
         import math
-        value = float(percent)
-        if not math.isfinite(value) or not 40 <= value <= 100:
-            raise ValueError("不透明度必须在40%到100%之间")
-        value = round(value)
-        if self._window is not None:
-            self._native(self._window, lambda form: setattr(form, "Opacity", value / 100))
-        self._opacity = value
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 100:
+            raise ValueError("不透明度必须在0%到100%之间")
+        return round(value)
+
+    def set_background_opacity(self, percent):
+        value = self._percentage(percent)
+        with self._preferences_lock:
+            self._background_opacity = value
+        return self.preferences()
+
+    def set_text_opacity(self, percent):
+        value = self._percentage(percent)
+        with self._preferences_lock:
+            self._text_opacity = value
+        return self.preferences()
+
+    def set_auto_fade(self, enabled):
+        if not isinstance(enabled, bool):
+            raise ValueError("自动淡出状态必须为布尔值")
+        with self._preferences_lock:
+            if enabled and not self._auto_fade and not self._focused:
+                self._blurred_at = time.monotonic()
+            self._auto_fade = enabled
+        return self.preferences()
+
+    def set_fade_settings(self, delay, percent):
+        if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not float(delay).is_integer() or not 1 <= delay <= 30:
+            raise ValueError("失焦延时必须为1到30秒")
+        value = self._percentage(percent)
+        with self._preferences_lock:
+            self._fade_delay = int(delay)
+            self._fade_opacity = value
+            # 用户已明确调整失焦效果，立即启用；无需再找图标额外开启。
+            if not self._auto_fade and not self._focused:
+                self._blurred_at = time.monotonic()
+            self._auto_fade = True
         return self.preferences()
 
     def set_pinned(self, enabled):
@@ -141,6 +252,7 @@ class CaptureWindow:
             if self._window is not None:
                 self._window.hide()
             self._visible = False
+            self._set_focused(False)
             return self.state()
 
     def resize(self, width, height, edge):
@@ -170,7 +282,7 @@ class CaptureWindow:
         if self._window is not window:
             return
         self._shape(window)
-        self.set_opacity(self._opacity)
+        self._bind_focus(window)
         self.set_pinned(self._pinned)
 
     def state(self):
@@ -200,6 +312,7 @@ class CaptureWindow:
         if self._window is window:
             self._window = None
             self._visible = False
+            self._set_focused(False)
 
     def toggle(self):
         with self._lock:
@@ -208,7 +321,7 @@ class CaptureWindow:
             if self._window is None:
                 x, y = self._position(self.WIDTH, self.HEIGHT)
                 window = self._factory(
-                    self.TITLE, url=os.path.join(get_web_dir(), "capture.html"),
+                    self.TITLE, url=get_web_url('capture.html'),
                     js_api=CaptureApi(self, self._feed), width=self.WIDTH, height=self.HEIGHT,
                     min_size=self.MIN_SIZE, x=x, y=y, resizable=True,
                     frameless=True, easy_drag=False, shadow=False,
@@ -221,6 +334,7 @@ class CaptureWindow:
             elif self._visible:
                 self._window.hide()
                 self._visible = False
+                self._set_focused(False)
             else:
                 self._window.show()
                 self._window.restore()
@@ -238,6 +352,10 @@ class CaptureWindow:
             return self.state()
 
     def shutdown(self):
+        with self._obs_lock:
+            self._stopping = True
+            if self._obs is not None:
+                self._obs.close()
         with self._lock:
             self._stopping = True
             window, self._window = self._window, None

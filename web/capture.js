@@ -1,5 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
+const obsSourceMode = new URLSearchParams(location.search).has("obs") && location.pathname.startsWith("/obs/");
+if (obsSourceMode) document.documentElement.dataset.obsSource = "true";
 let stamp = "", currentId = null, busy = false;
 function node(tag, cls, text) {
   const element = document.createElement(tag);
@@ -56,11 +58,16 @@ function renderCapture(view) {
   } else list.scrollTop = scroll;
 }
 async function refreshCapture() {
-  if (busy || !window.pywebview?.api) return;
+  if (busy || (!obsSourceMode && !window.pywebview?.api)) return;
   busy = true;
   const revision = preferenceRevision;
   try {
-    const view = await window.pywebview.api.get_view();
+    let view;
+    if (obsSourceMode) {
+      const response = await fetch("state.json", {cache:"no-store", signal:AbortSignal.timeout(4000)});
+      if (!response.ok) throw new Error("歌单服务暂不可用");
+      view = await response.json();
+    } else view = await window.pywebview.api.get_view();
     if (revision !== preferenceRevision) delete view.window;
     renderCapture(view);
   }
@@ -70,9 +77,11 @@ async function refreshCapture() {
     $("connection-note").textContent = "同步中断 · 显示上次歌单";
   } finally { busy = false; }
 }
-let controlBusy = false, opacitySending = false, opacityQueued = null, messageTimer;
-let preferenceRevision = 0;
-let preferences = {opacity: 100, pinned: false, compact: false};
+let controlBusy = false, opacitySending = false, messageTimer;
+let preferenceRevision = 0, preferencePolling = false, opacityTarget = "background";
+let preferences = {backgroundOpacity:100, textOpacity:100, effectiveBackgroundOpacity:100,
+  autoFade:false, fadeDelay:5, fadeOpacity:0, faded:false, pinned:false, compact:false};
+const pendingControls = new Map();
 function toolMessage(text) {
   clearTimeout(messageTimer); $("tool-message").textContent = text;
   messageTimer = setTimeout(() => { $("tool-message").textContent = ""; }, 3500);
@@ -80,48 +89,102 @@ function toolMessage(text) {
 function applyPreferences(value) {
   preferences = value;
   document.body.dataset.compact = String(value.compact);
-  $("opacity-label").textContent = value.opacity + "%";
-  $("opacity-output").textContent = value.opacity + "%";
-  $("opacity-range").value = value.opacity;
+  document.body.dataset.faded = String(value.faded);
+  const root = document.documentElement;
+  root.style.setProperty("--capture-background-opacity", String(value.effectiveBackgroundOpacity / 100));
+  root.style.setProperty("--capture-text-opacity", String(value.textOpacity / 100));
+  if (obsSourceMode) root.dataset.obsReady = "true";
+  const backgroundLabel = "背景不透明度 " + value.backgroundOpacity + "%";
+  const textLabel = "文字不透明度 " + value.textOpacity + "%";
+  $("btn-background-opacity").title = backgroundLabel;
+  $("btn-background-opacity").setAttribute("aria-label", backgroundLabel);
+  $("btn-text-opacity").title = textLabel;
+  $("btn-text-opacity").setAttribute("aria-label", textLabel);
+  $("opacity-output").textContent = (opacityTarget === "background" ? value.backgroundOpacity : value.textOpacity) + "%";
+  $("opacity-range").value = opacityTarget === "background" ? value.backgroundOpacity : value.textOpacity;
+  $("fade-delay-range").value = value.fadeDelay;
+  $("fade-delay-output").textContent = value.fadeDelay + " 秒";
+  $("fade-opacity-range").value = value.fadeOpacity;
+  $("fade-opacity-output").textContent = value.fadeOpacity + "%";
+  const fadeIcon = value.autoFade ? "fade" : "lock";
+  if ($("btn-auto-fade").firstElementChild?.dataset.icon !== fadeIcon) $("btn-auto-fade").replaceChildren(drawIcon(fadeIcon));
+  $("btn-auto-fade").setAttribute("aria-pressed", String(value.autoFade));
+  $("btn-auto-fade").title = value.autoFade
+    ? `自动：失焦 ${value.fadeDelay} 秒后背景 ${value.fadeOpacity}%；点击固定显示`
+    : "已固定：失焦不改变背景；调整淡出滑杆启用自动";
+  $("btn-auto-fade").setAttribute("aria-label", $("btn-auto-fade").title);
+  $("fade-status").textContent = value.autoFade
+    ? `自动 · 失焦 ${value.fadeDelay} 秒后背景 ${value.fadeOpacity}%${value.faded ? "（已淡出）" : value.focused ? "（聚焦已恢复）" : "（等待失焦延时）"}；点击时钟按钮可固定。`
+    : "已固定 · 失焦不改变背景；调整滑杆即启用自动淡出。";
   $("btn-pin").setAttribute("aria-pressed", String(value.pinned));
   $("btn-pin").title = value.pinned ? "取消置顶" : "置顶小窗";
   $("btn-compact").setAttribute("aria-pressed", String(value.compact));
 }
-async function changePreference(method, value) {
-  if (!window.pywebview?.api || controlBusy) return;
-  controlBusy = true;
+async function changePreference(method, ...args) {
+  if (!window.pywebview?.api) return;
+  pendingControls.set(method, args);
   preferenceRevision++;
-  try { applyPreferences(await window.pywebview.api[method](value)); }
-  catch (error) { toolMessage(error.message || String(error)); }
-  finally { controlBusy = false; preferenceRevision++; }
-}
-async function changeOpacity(value) {
-  opacityQueued = Number(value);
-  if (opacitySending || !window.pywebview?.api) return;
-  opacitySending = true;
-  preferenceRevision++;
+  if (controlBusy) return;
+  controlBusy = opacitySending = true;
   try {
-    while (opacityQueued !== null) {
-      const next = opacityQueued; opacityQueued = null;
-      const result = await window.pywebview.api.set_opacity(next);
-      applyPreferences(result);
+    while (pendingControls.size) {
+      const [name, values] = pendingControls.entries().next().value;
+      pendingControls.delete(name);
+      const result = await window.pywebview.api[name](...values);
+      if (!pendingControls.size) applyPreferences(result);
     }
-  } catch (error) { toolMessage(error.message || String(error)); }
-  finally { opacitySending = false; preferenceRevision++; }
+  } catch (error) { pendingControls.clear(); toolMessage(error.message || String(error)); }
+  finally { controlBusy = opacitySending = false; preferenceRevision++; }
+}
+function changeOpacity(value) {
+  $("opacity-output").textContent = value + "%";
+  return changePreference(opacityTarget === "background" ? "set_background_opacity" : "set_text_opacity", Number(value));
+}
+function changeFadeSettings() {
+  const delay = Number($("fade-delay-range").value), opacity = Number($("fade-opacity-range").value);
+  $("fade-delay-output").textContent = delay + " 秒";
+  $("fade-opacity-output").textContent = opacity + "%";
+  return changePreference("set_fade_settings", delay, opacity);
+}
+async function refreshPreferences() {
+  if (obsSourceMode || themePreview || controlBusy || preferencePolling || !window.pywebview?.api?.get_preferences) return;
+  preferencePolling = true;
+  const revision = preferenceRevision;
+  try {
+    const result = await window.pywebview.api.get_preferences();
+    if (revision === preferenceRevision && !controlBusy) applyPreferences(result);
+  } catch (_) { /* 关闭时不写入已释放的窗口 */ }
+  finally { preferencePolling = false; }
 }
 function closeOpacity() {
   $("opacity-panel").classList.add("hidden");
-  $("btn-opacity").setAttribute("aria-expanded", "false");
+  $("fade-panel").classList.add("hidden");
+  ["btn-background-opacity", "btn-text-opacity", "btn-fade-settings"].forEach(id => $(id).setAttribute("aria-expanded", "false"));
+}
+function openOpacity(target) {
+  const same = opacityTarget === target && !$("opacity-panel").classList.contains("hidden");
+  closeOpacity();
+  opacityTarget = target;
+  if (same) return;
+  $("opacity-title").textContent = target === "background" ? "背景不透明度" : "文字不透明度";
+  applyPreferences(preferences);
+  $("opacity-panel").classList.remove("hidden");
+  $("btn-" + target + "-opacity").setAttribute("aria-expanded", "true");
 }
 function bindTools() {
   initDrawnIcons();
-  if (themePreview) return;
-  $("btn-opacity").onclick = () => {
-    const open = $("opacity-panel").classList.toggle("hidden") === false;
-    $("btn-opacity").setAttribute("aria-expanded", String(open));
+  if (themePreview || obsSourceMode) return;
+  $("btn-background-opacity").onclick = () => openOpacity("background");
+  $("btn-text-opacity").onclick = () => openOpacity("text");
+  $("btn-auto-fade").onclick = () => changePreference("set_auto_fade", !preferences.autoFade);
+  $("btn-fade-settings").onclick = () => {
+    const open = $("fade-panel").classList.contains("hidden");
+    closeOpacity();
+    if (open) { $("fade-panel").classList.remove("hidden"); $("btn-fade-settings").setAttribute("aria-expanded", "true"); }
   };
-  $("opacity-range").oninput = (event) => changeOpacity(event.target.value);
-  document.querySelectorAll("[data-opacity]").forEach(b => { b.onclick = () => changeOpacity(b.dataset.opacity); });
+  $("opacity-range").oninput = event => changeOpacity(event.target.value);
+  document.querySelectorAll("[data-opacity]").forEach(button => { button.onclick = () => changeOpacity(button.dataset.opacity); });
+  $("fade-delay-range").oninput = $("fade-opacity-range").oninput = changeFadeSettings;
   $("btn-pin").onclick = () => changePreference("set_pinned", !preferences.pinned);
   $("btn-compact").onclick = () => changePreference("set_compact", !preferences.compact);
   $("btn-current").onclick = () => {
@@ -134,7 +197,7 @@ function bindTools() {
     try { await window.pywebview.api.hide_window(); } catch(e) { toolMessage(e.message || String(e)); }
   };
   document.addEventListener("click", e => {
-    if (!e.target.closest("#opacity-panel,#btn-opacity")) closeOpacity();
+    if (!e.target.closest(".opacity-panel,#btn-background-opacity,#btn-text-opacity,#btn-auto-fade,#btn-fade-settings")) closeOpacity();
   });
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeOpacity(); });
   document.querySelectorAll("[data-edge]").forEach(handle => {
@@ -172,5 +235,11 @@ if (themePreview) document.addEventListener("DOMContentLoaded", () => renderCapt
 window.addEventListener("pywebviewready", () => {
   if (themePreview) return;
   refreshCapture();
+  refreshPreferences();
+  setInterval(refreshPreferences, 150);
   setInterval(refreshCapture, 1500);
+});
+if (obsSourceMode) document.addEventListener("DOMContentLoaded", () => {
+  refreshCapture();
+  setInterval(refreshCapture, 500);
 });
