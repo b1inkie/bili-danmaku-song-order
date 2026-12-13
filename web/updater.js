@@ -48,7 +48,7 @@ window.RealUpdater = (() => {
     confirmation=true;render(snapshot);
     try {
       const accepted=await ConfirmDialog.ask({title:rollback?'回退上一版本':'退出并更新',confirmText:rollback?'退出并回退':'退出并更新',
-        message:(rollback?'将恢复上一版程序。':'新版本已下载并验证，将保留当前版本作为备份。')+'\n点歌台和小窗将关闭，接单暂时停止；网易云不会被关闭。\n配置、黑名单和用户主题不会被覆盖。请先保存工坊中的修改。'});
+        message:(rollback?'将恢复上一版程序。':'新版本已下载并验证，将保留当前版本作为备份。')+'\n点歌台和小窗将关闭，安装后自动打开新窗口；接单暂时停止，网易云不会被关闭。\n配置、黑名单和用户主题不会被覆盖。请先保存工坊中的修改。'});
       if(accepted)await action('install_update',rollback);
     }finally{confirmation=false;if(snapshot)render(snapshot);}
   }
@@ -56,7 +56,7 @@ window.RealUpdater = (() => {
     if(!active)return;
     get('update-demo-scenarios')?.classList.add('hidden');
     get('update-mode-tag').textContent='GitHub 正式发布';
-    get('update-mode-notice').textContent='从本项目 GitHub Release 检查更新。签名与哈希验证通过后才允许安装，不自动重启，不覆盖用户数据。源码运行只检查版本，不替换工作区。';
+    get('update-mode-notice').textContent='通过系统代理（如已设置）从本项目 GitHub Release 检查更新。签名与哈希验证通过后，由你确认退出安装并自动打开新版，不覆盖用户数据。源码运行只检查版本，不替换工作区。';
     get('update-schedule-note').textContent='界面启动5秒后首次后台检查，此后每4小时检查；可手动检查。更新失败不会打断直播。';
     get('update-demo-current').textContent='读取当前版本…';
     get('update-demo-check').textContent='检查更新';get('update-demo-download').textContent='下载更新';

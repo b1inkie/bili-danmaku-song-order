@@ -60,6 +60,8 @@ def worker():
  try:
     time.sleep(2)
     original=window.evaluate_js('document.documentElement.dataset.theme')
+    update_notice=window.evaluate_js("document.getElementById('update-mode-notice').textContent")
+    assert '系统代理' in update_notice and '自动打开新版' in update_notice and '不自动重启' not in update_notice,update_notice
     results=[]
     for w,h in [(920,600),(1180,780),(1440,900)]:
         window.resize(w,h);time.sleep(.3)

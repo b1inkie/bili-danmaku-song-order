@@ -3,6 +3,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -77,6 +78,47 @@ class ProtocolTests(unittest.TestCase):
         with patch('threading.Thread') as thread,patch.object(updater,'check') as check:
             updater.start();thread.call_args.kwargs['target']()
             self.assertEqual(delays,[5,4*60*60]);check.assert_called_once()
+
+class RestartEnvironmentTests(unittest.TestCase):
+    def test_helper_environment_resets_onefile_without_mutating_parent(self):
+        inherited = {'PATH': 'system-path', '_PYI_ARCHIVE_FILE': 'old.exe',
+                     '_PYI_APPLICATION_HOME_DIR': 'old-runtime', 'PYINSTALLER_RESET_ENVIRONMENT': '0'}
+        with patch.dict(os.environ, inherited, clear=True):
+            child = Updater._helper_environment()
+            self.assertEqual(child['PYINSTALLER_RESET_ENVIRONMENT'], '1')
+            self.assertEqual(child['_PYI_APPLICATION_HOME_DIR'], 'old-runtime')
+            self.assertEqual(child['PATH'], 'system-path')
+            self.assertEqual(dict(os.environ), inherited)
+
+    def test_install_and_recover_pass_reset_environment_to_helper(self):
+        for recovery in (False, True):
+            with self.subTest(recovery=recovery), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                current = root / FILES[0]
+                current.write_bytes(b'MZ-current')
+                tx = root / '.update' / ('a' * 32)
+                (tx / 'staged').mkdir(parents=True)
+                for name in FILES:
+                    (tx / 'staged' / name).write_bytes(b'MZ-next' if name == FILES[0] else b'license')
+                hashes = {name: digest(tx / 'staged' / name) for name in FILES}
+                (tx / 'latest.json').write_bytes(b'test-signed-fixture')
+                (tx / 'latest.json.sig').write_bytes(b'test-signature')
+                (tx / 'plan.json').write_text(json.dumps({'root': str(root), 'token': tx.name}), 'utf-8')
+                updater = Updater(root, frozen=True)
+                updater.transaction = tx
+                updater.state.update(phase='error' if recovery else 'ready', recovery=recovery)
+                with patch.dict(os.environ, {'_PYI_ARCHIVE_FILE': str(current),
+                        '_PYI_APPLICATION_HOME_DIR': 'deleted-old-runtime', 'PYINSTALLER_RESET_ENVIRONMENT': '0'}), \
+                     patch('core.updater.sys.executable', str(current)), \
+                     patch('core.updater.parse_manifest', return_value={'files': hashes, 'version': '0.2.0'}), \
+                     patch('core.updater.subprocess.Popen') as spawn, \
+                     patch.object(updater, '_wait_helper'):
+                    result = updater.recover() if recovery else updater.prepare_install()
+                    self.assertTrue(result['closing'])
+                    self.assertEqual(spawn.call_args.kwargs['env']['PYINSTALLER_RESET_ENVIRONMENT'], '1')
+                    self.assertEqual(os.environ['PYINSTALLER_RESET_ENVIRONMENT'], '0')
+                    self.assertEqual('-Recover' in spawn.call_args.args[0], recovery)
+                    self.assertFalse(json.loads((tx / 'plan.json').read_text())['testMode'])
 
 class CheckDownloadTests(ProtocolTests):
     def test_real_check_download_verify_and_restart_ready_with_mock_transport(self):

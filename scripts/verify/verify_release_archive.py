@@ -41,6 +41,9 @@ assert 'opacity-toolbar' not in capture and 'id="fade-status"' in capture
 for button in ('btn-background-opacity','btn-text-opacity','btn-auto-fade','btn-fade-settings'):
     assert f'id="{button}"' in capture,button
 assert 'min="1" max="30"' in capture
+helper=archive.extract(mapping['core/update-helper.ps1']).decode('utf-8')
+assert "$env:PYINSTALLER_RESET_ENVIRONMENT = '1'" in helper, 'packaged restart helper missing onefile environment reset'
+assert '[Security.Cryptography.SHA256]::Create()' in helper, 'packaged helper missing module-independent SHA256'
 pyz=archive.open_embedded_archive('PYZ.pyz')
 for module in ('core.player','core.netease_runtime','core.queue_runtime','core.theme_manager','core.theme_workshop','core.theme_catalog','core.capture_window','core.obs_source','core.updater','core.update_protocol','core.version','cryptography','PIL.Image','jsonschema'):
     assert module in pyz.toc,module

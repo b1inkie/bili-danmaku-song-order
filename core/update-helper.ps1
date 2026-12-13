@@ -2,6 +2,9 @@
 param([Parameter(Mandatory=$true)][string]$Plan, [switch]$Recover)
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+# A restarted onefile EXE must unpack into its own fresh runtime directory.
+# Keep this in the helper too: external/legacy callers may carry stale bootloader state.
+$env:PYINSTALLER_RESET_ENVIRONMENT = '1'
 $p = Get-Content -LiteralPath $Plan -Raw -Encoding UTF8 | ConvertFrom-Json
 $root = [IO.Path]::GetFullPath($p.root)
 $tx = [IO.Path]::GetFullPath((Split-Path -Parent $Plan))
@@ -35,7 +38,14 @@ function Wait-FileFree {
  }
  throw 'Executable is busy. Close other copies before retrying.'
 }
-function Hash([string]$File) { return (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Hash([string]$File) {
+ # Use .NET directly: frozen callers can inherit an incomplete PSModulePath.
+ # Hash verification must not depend on Get-FileHash module auto-loading.
+ $stream = [IO.File]::OpenRead($File)
+ $algorithm = [Security.Cryptography.SHA256]::Create()
+ try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
+ finally { $algorithm.Dispose(); $stream.Dispose() }
+}
 function Restore-Current {
  foreach($name in $files) {
   $saved = Join-Path $old $name

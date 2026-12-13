@@ -12,6 +12,8 @@ import sys
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit
+from urllib.request import getproxies, proxy_bypass
 import aiohttp
 from core.version import VERSION, MANIFEST_URL
 from core.update_protocol import parse_manifest, version_tuple, digest, unpack_package, safe_directory, FILES
@@ -117,24 +119,85 @@ class Updater:
             self.worker.start(); return True
 
     @staticmethod
-    async def _small(session, url, limit):
-        async with session.get(url) as response:
-            if response.status == 404: return None
-            response.raise_for_status()
-            if response.url.scheme != 'https': raise ValueError('拒绝非HTTPS更新响应')
-            data=bytearray()
-            async for block in response.content.iter_chunked(8192):
-                data.extend(block)
-                if len(data)>limit: raise ValueError('更新响应过大')
-            return bytes(data)
+    def _proxy_for(url):
+        # urllib读取Windows系统代理/显式环境代理；不启用aiohttp trust_env，避免读取.netrc账号。
+        host = urlsplit(url).hostname
+        if host and proxy_bypass(host):
+            return None
+        proxies = getproxies()
+        proxy = proxies.get(urlsplit(url).scheme) or proxies.get('all')
+        if proxy and '://' not in proxy:
+            proxy = 'http://' + proxy
+        if proxy and urlsplit(proxy).scheme not in ('http', 'https'):
+            raise ValueError('更新代理需为HTTP/HTTPS代理，请检查系统代理设置')
+        return proxy
+
+    @staticmethod
+    def _retryable(exc):
+        # 证书/签名/哈希错误不重试，更不会切换到不安全连接。
+        if isinstance(exc, aiohttp.ClientSSLError):
+            return False
+        if isinstance(exc, (asyncio.TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError)):
+            return True
+        if isinstance(exc, aiohttp.ClientResponseError):
+            return exc.status in (408, 429, 500, 502, 503, 504)
+        return isinstance(exc, OSError) and getattr(exc, 'winerror', None) in (121, 10053, 10054, 10060, 11001)
+
+    async def _with_retry(self, operation, label):
+        for attempt in range(3):
+            if self.stopped.is_set() or self.cancelled.is_set():
+                raise asyncio.CancelledError()
+            try:
+                return await operation()
+            except Exception as exc:
+                if not self._retryable(exc):
+                    raise
+                if attempt == 2:
+                    raise RuntimeError(f'{label}连接 GitHub 超时或中断，已重试3次；请检查网络或系统代理后重试。未安装或替换任何文件。') from exc
+                self._set(message=f'{label}连接暂时中断，正在重试（{attempt + 2}/3）…')
+                await asyncio.sleep(.5 * (attempt + 1))
+
+    async def _small(self, session, url, limit):
+        async def request():
+            async with session.get(url, proxy=self._proxy_for(url)) as response:
+                if response.status == 404: return None
+                response.raise_for_status()
+                if response.url.scheme != 'https': raise ValueError('拒绝非HTTPS更新响应')
+                data=bytearray()
+                async for block in response.content.iter_chunked(8192):
+                    if self.stopped.is_set(): raise asyncio.CancelledError()
+                    data.extend(block)
+                    if len(data)>limit: raise ValueError('更新响应过大')
+                return bytes(data)
+        return await self._with_retry(request, '检查更新')
+
+    async def _download_package(self, session, manifest, package):
+        async def request():
+            self._set(progress=0)
+            async with session.get(manifest['url'], proxy=self._proxy_for(manifest['url'])) as response:
+                response.raise_for_status()
+                if response.url.scheme != 'https': raise ValueError('拒绝非HTTPS下载')
+                received=0
+                # 重试总是重新写入完整包，不拼接残缺内容，完成后仍验证签名与大小/哈希。
+                with package.open('wb') as output:
+                    async for block in response.content.iter_chunked(128*1024):
+                        if self.cancelled.is_set() or self.stopped.is_set(): raise asyncio.CancelledError()
+                        received+=len(block)
+                        if received>manifest['size']: raise ValueError('下载大小超过签名清单')
+                        output.write(block)
+                        self._set(progress=int(received*100/manifest['size']))
+                if received != manifest['size']:
+                    raise aiohttp.ClientPayloadError('更新下载不完整')
+        await self._with_retry(request, '下载更新')
 
     def check(self):
         if self.snapshot()['recovery']: return self.snapshot()
         if self.snapshot()['phase'] in ('ready','installing'): return self.snapshot()
+        self.cancelled.clear()
         async def task():
             self._set(phase='checking', message='正在检查 GitHub 正式版本…')
             timeout=aiohttp.ClientTimeout(total=30,connect=10)
-            async with aiohttp.ClientSession(timeout=timeout,trust_env=False,headers={'User-Agent':'BiliSongdesk/'+VERSION}) as session:
+            async with aiohttp.ClientSession(timeout=timeout,trust_env=False,cookie_jar=aiohttp.DummyCookieJar(),headers={'User-Agent':'BiliSongdesk/'+VERSION}) as session:
                 raw=await self._small(session,self.url,65536)
                 if raw is None:
                     self._set(phase='latest',latest=None,available=False,checkedAt=time.strftime('%Y-%m-%d %H:%M'),message='尚无可用的正式更新；当前版本可继续使用')
@@ -172,18 +235,8 @@ class Updater:
                     raise ValueError('磁盘剩余空间不足，请至少预留更新包三倍空间')
                 self._set(phase='downloading',progress=0,message='正在下载完整更新包…')
                 timeout=aiohttp.ClientTimeout(total=900,connect=20,sock_read=60)
-                async with aiohttp.ClientSession(timeout=timeout,trust_env=False,headers={'User-Agent':'BiliSongdesk/'+VERSION}) as session:
-                    async with session.get(manifest['url']) as response:
-                        response.raise_for_status()
-                        if response.url.scheme!='https': raise ValueError('拒绝非HTTPS下载')
-                        received=0
-                        with package.open('xb') as output:
-                            async for block in response.content.iter_chunked(128*1024):
-                                if self.cancelled.is_set() or self.stopped.is_set(): raise asyncio.CancelledError()
-                                received+=len(block)
-                                if received>manifest['size']: raise ValueError('下载大小超过签名清单')
-                                output.write(block)
-                                self._set(progress=int(received*100/manifest['size']))
+                async with aiohttp.ClientSession(timeout=timeout,trust_env=False,cookie_jar=aiohttp.DummyCookieJar(),headers={'User-Agent':'BiliSongdesk/'+VERSION}) as session:
+                    await self._download_package(session, manifest, package)
                 self._set(phase='verifying',message='验证发布签名与文件校验…')
                 if self.cancelled.is_set(): raise asyncio.CancelledError()
                 verified=parse_manifest(self.raw,self.signature)
@@ -214,6 +267,12 @@ class Updater:
         # The helper waits for an explicit go file; no exit means no install.
         process.terminate()
         raise RuntimeError('更新助手启动超时，未替换任何文件')
+
+    @staticmethod
+    def _helper_environment():
+        # onefile新实例不能复用旧EXE的_MEI目录；不改动当前进程/私有_PYI变量。
+        # 助手及其启动的新EXE必须都按独立实例处理（PyInstaller >= 6.9）。
+        return {**os.environ, 'PYINSTALLER_RESET_ENVIRONMENT': '1'}
 
     def prepare_install(self, rollback=False, test_mode=False):
         """Start a helper waiting for us to exit. Caller must then close the app."""
@@ -263,7 +322,8 @@ class Updater:
             (tx/marker).unlink(missing_ok=True)
         process = subprocess.Popen([str(powershell),'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
                           '-File',str(tx/'helper.ps1'),'-Plan',str(tx/'plan.json')],cwd=str(root),
-                         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),
+                         env=self._helper_environment())
         self._wait_helper(process, tx)
         (tx/'install-go').write_text('go', encoding='ascii')
         (root/'.update'/'ready.json').unlink(missing_ok=True)
@@ -284,7 +344,7 @@ class Updater:
         powershell=Path(os.environ.get('SystemRoot',r'C:\Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
         for marker in ('helper-ready','install-go'):
             (tx/marker).unlink(missing_ok=True)
-        process = subprocess.Popen([str(powershell),'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',str(tx/'helper.ps1'),'-Plan',str(tx/'plan.json'),'-Recover'],cwd=str(self.root),creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        process = subprocess.Popen([str(powershell),'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',str(tx/'helper.ps1'),'-Plan',str(tx/'plan.json'),'-Recover'],cwd=str(self.root),creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),env=self._helper_environment())
         self._wait_helper(process, tx)
         (tx/'install-go').write_text('go', encoding='ascii')
         self._set(phase='installing',message='退出后恢复更新前的程序…')

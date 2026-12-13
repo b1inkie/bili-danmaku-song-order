@@ -22,7 +22,14 @@ def check_capture(window):
             if check():
                 return
             time.sleep(.1)
-        raise RuntimeError(message)
+        details = {'preferences': capture.preferences()}
+        child = capture._window
+        if child is not None and getattr(child, 'native', None) is not None:
+            def inspect(form):
+                details.update(containsFocus=bool(form.ContainsFocus), state=str(form.WindowState),
+                               focusBound=bool(getattr(child, '_songdesk_focus_bound', False)))
+            capture._native(child, inspect)
+        raise RuntimeError(message + ': ' + json.dumps(details))
     with tempfile.TemporaryDirectory(prefix='songdesk-release-smoke-') as directory:
         capture = CaptureWindow(PlaylistFeed(lambda: {'current': '1', 'playing': False,
             'items': [{'id': '1', 'name': 'Release verification', 'singer': 'Offline test'}]}), lambda: window)
@@ -45,6 +52,10 @@ def check_capture(window):
             from System import Action
             child.native.Invoke(Action(lambda: child.native.Activate()))
             wait(lambda: capture.preferences()['focused'], 'capture activation unavailable')
+            # Windows may refuse foreground activation of an owner while its child is active.
+            # Minimize only this test child to guarantee a real OS focus loss (not a mocked event).
+            from System.Windows.Forms import FormWindowState
+            child.native.Invoke(Action(lambda: setattr(child.native, 'WindowState', FormWindowState.Minimized)))
             window.native.Invoke(Action(lambda: window.native.Activate()))
             wait(lambda: not capture.preferences()['focused'] and capture.preferences()['faded'], 'capture deactivation did not fade')
             wait(lambda: child.evaluate_js("getComputedStyle(document.querySelector('.capture-shell'),'::before').opacity==='0'"), 'capture background did not fade')
@@ -55,6 +66,9 @@ def check_capture(window):
                 preferences = json.load(response)['window']
                 assert preferences['autoFade'] and preferences['effectiveBackgroundOpacity'] == 0
                 assert preferences['textOpacity'] == 100
+            child.native.Invoke(Action(lambda: setattr(child.native, 'WindowState', FormWindowState.Normal)))
+            child.native.Invoke(Action(lambda: child.native.Activate()))
+            wait(lambda: capture.preferences()['focused'] and not capture.preferences()['faded'], 'capture focus did not restore background')
             capture.set_auto_fade(False)
             wait(lambda: child.evaluate_js("getComputedStyle(document.querySelector('.capture-shell'),'::before').opacity==='1'"), 'fixed background did not restore')
             return {'capture': True, 'singleRow300px': True, 'nativeFocusFade': True,
